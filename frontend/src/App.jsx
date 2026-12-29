@@ -29,6 +29,18 @@ const inputStyle = {
   fontSize: 12,
 };
 
+const toolBtnStyle = {
+  padding: '7px 10px',
+  borderRadius: 6,
+  border: '1px solid #334155',
+  background: '#1e293b',
+  color: '#f8fafc',
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
 // Pure helper: BFS downstream blast radius from a service id
 function computeBlastRadius(startId, deps) {
   const visited = new Set();
@@ -50,7 +62,6 @@ function computeBlastRadius(startId, deps) {
 // Pure helper: DFS check if adding source -> target creates a cycle
 function wouldCreateCycle(sourceId, targetId, deps) {
   if (sourceId === targetId) return true;
-  // A cycle exists if sourceId is reachable from targetId
   const visited = new Set();
   const stack = [targetId];
   while (stack.length > 0) {
@@ -65,6 +76,62 @@ function wouldCreateCycle(sourceId, targetId, deps) {
     }
   }
   return false;
+}
+
+// Pure helper: arrange nodes into left-to-right columns by dependency depth
+function computeAutoLayout(services, deps) {
+  const inDegree = new Map();
+  const adj = new Map();
+  for (const s of services) {
+    inDegree.set(s._id, 0);
+    adj.set(s._id, []);
+  }
+  for (const d of deps) {
+    const src = typeof d.source === 'object' ? d.source._id : d.source;
+    const tgt = typeof d.target === 'object' ? d.target._id : d.target;
+    if (adj.has(src) && inDegree.has(tgt)) {
+      adj.get(src).push(tgt);
+      inDegree.set(tgt, inDegree.get(tgt) + 1);
+    }
+  }
+
+  const level = new Map();
+  const queue = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) {
+      level.set(id, 0);
+      queue.push(id);
+    }
+  }
+  while (queue.length > 0) {
+    const u = queue.shift();
+    for (const v of adj.get(u) || []) {
+      const nextLvl = (level.get(u) ?? 0) + 1;
+      if (!level.has(v) || nextLvl > level.get(v)) {
+        level.set(v, nextLvl);
+      }
+      inDegree.set(v, inDegree.get(v) - 1);
+      if (inDegree.get(v) === 0) queue.push(v);
+    }
+  }
+
+  const columns = new Map();
+  for (const s of services) {
+    const col = level.get(s._id) ?? 0;
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(s._id);
+  }
+
+  const positions = new Map();
+  for (const [col, ids] of columns.entries()) {
+    ids.forEach((id, rowIdx) => {
+      positions.set(id, {
+        x: 120 + col * 260,
+        y: 120 + rowIdx * 130,
+      });
+    });
+  }
+  return positions;
 }
 
 function getRiskLevel(count) {
@@ -90,6 +157,7 @@ export default function App() {
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState('All');
+  const [ownerFilter, setOwnerFilter] = useState('All');
 
   // Add Service form state
   const [newName, setNewName] = useState('');
@@ -135,7 +203,13 @@ export default function App() {
     fetchGraph();
   }, [fetchGraph]);
 
-  // Compute Single Point of Failure (SPOF) across entire graph
+  // Unique owners for dropdown filter
+  const uniqueOwners = useMemo(
+    () => [...new Set(rawServices.map((s) => s.owner).filter(Boolean))].sort(),
+    [rawServices]
+  );
+
+  // Compute Single Point of Failure (SPOF)
   const spofStats = useMemo(() => {
     if (rawServices.length === 0) return null;
     let worst = null;
@@ -150,27 +224,35 @@ export default function App() {
     return worst ? { service: worst, impact: maxImpact } : null;
   }, [rawServices, rawDeps]);
 
-  // Filtered services matching search/tier
+  const hasFilter =
+    searchQuery.trim() !== '' || tierFilter !== 'All' || ownerFilter !== 'All';
+
+  // Filtered services matching search/tier/owner
   const matchingIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return new Set(
       rawServices
         .filter((s) => {
           const matchesTier = tierFilter === 'All' || s.tier === tierFilter;
+          const matchesOwner = ownerFilter === 'All' || s.owner === ownerFilter;
           const matchesQuery =
             !q ||
             s.name.toLowerCase().includes(q) ||
             (s.owner || '').toLowerCase().includes(q);
-          return matchesTier && matchesQuery;
+          return matchesTier && matchesOwner && matchesQuery;
         })
         .map((s) => s._id)
     );
-  }, [rawServices, searchQuery, tierFilter]);
+  }, [rawServices, searchQuery, tierFilter, ownerFilter]);
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setTierFilter('All');
+    setOwnerFilter('All');
+  };
 
   // Build React Flow nodes & edges
   useEffect(() => {
-    const hasFilter = searchQuery.trim() !== '' || tierFilter !== 'All';
-
     const flowNodes = rawServices.map((srv, idx) => {
       const isSelected = selectedService?._id === srv._id;
       const isImpacted = blastIds.has(srv._id);
@@ -257,8 +339,7 @@ export default function App() {
     selectedEdge,
     blastIds,
     matchingIds,
-    searchQuery,
-    tierFilter,
+    hasFilter,
     setNodes,
     setEdges,
   ]);
@@ -313,6 +394,40 @@ export default function App() {
       }
     }
   }, []);
+
+  const handleAutoLayout = async () => {
+    const positions = computeAutoLayout(rawServices, rawDeps);
+    setRawServices((prev) =>
+      prev.map((s) => ({ ...s, position: positions.get(s._id) || s.position }))
+    );
+    showToast('Auto-layout applied!');
+    // Persist new positions to MongoDB
+    await Promise.allSettled(
+      rawServices.map((s) => {
+        const pos = positions.get(s._id);
+        if (!pos) return Promise.resolve();
+        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }).catch(() =>
+          axios.put(`${API_BASE}/services/${s._id}`, { position: pos })
+        );
+      })
+    );
+  };
+
+  const handleExportJSON = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      services: rawServices,
+      dependencies: rawDeps,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `depmap-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Snapshot exported as JSON.');
+  };
 
   const handleAddService = async (e) => {
     e.preventDefault();
@@ -486,7 +601,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Top-Right Search & Tier Filter */}
+        {/* Top-Right Search, Filters & Toolbar */}
         <div
           style={{
             position: 'absolute',
@@ -494,21 +609,44 @@ export default function App() {
             right: 14,
             zIndex: 10,
             display: 'flex',
-            gap: 8,
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+            gap: 6,
             background: 'rgba(15, 23, 42, 0.92)',
             border: '1px solid #334155',
             borderRadius: 10,
             padding: '8px 10px',
+            maxWidth: 620,
           }}
         >
           <input
-            style={{ ...inputStyle, width: 170 }}
-            placeholder="Search service or owner..."
+            list="depmap-search-suggestions"
+            style={{ ...inputStyle, width: 155 }}
+            placeholder="Search service..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          <datalist id="depmap-search-suggestions">
+            {rawServices.map((s) => (
+              <option key={s._id} value={s.name} />
+            ))}
+          </datalist>
+
           <select
-            style={{ ...inputStyle, width: 105 }}
+            style={{ ...inputStyle, width: 110 }}
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value)}
+          >
+            <option value="All">All Owners</option>
+            {uniqueOwners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+
+          <select
+            style={{ ...inputStyle, width: 100 }}
             value={tierFilter}
             onChange={(e) => setTierFilter(e.target.value)}
           >
@@ -518,6 +656,23 @@ export default function App() {
             <option value="Standard">Standard</option>
             <option value="Low">Low</option>
           </select>
+
+          {hasFilter && (
+            <button
+              onClick={resetFilters}
+              style={{ ...toolBtnStyle, borderColor: '#ef4444', color: '#fca5a5' }}
+            >
+              Reset
+            </button>
+          )}
+
+          <button onClick={handleAutoLayout} style={toolBtnStyle} title="Organize left to right">
+            Auto-Layout
+          </button>
+
+          <button onClick={handleExportJSON} style={toolBtnStyle} title="Download topology JSON">
+            Export JSON
+          </button>
         </div>
 
         {/* Error Banner */}
