@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -21,7 +21,7 @@ const tierColors = {
 
 const inputStyle = {
   width: '100%',
-  padding: '6px 8px',
+  padding: '7px 9px',
   borderRadius: 6,
   border: '1px solid #334155',
   background: '#0f172a',
@@ -29,16 +29,67 @@ const inputStyle = {
   fontSize: 12,
 };
 
+// Pure helper: BFS downstream blast radius from a service id
+function computeBlastRadius(startId, deps) {
+  const visited = new Set();
+  const queue = [startId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    for (const dep of deps) {
+      const s = typeof dep.source === 'object' ? dep.source._id : dep.source;
+      const t = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      if (s === curr && !visited.has(t) && t !== startId) {
+        visited.add(t);
+        queue.push(t);
+      }
+    }
+  }
+  return visited;
+}
+
+// Pure helper: DFS check if adding source -> target creates a cycle
+function wouldCreateCycle(sourceId, targetId, deps) {
+  if (sourceId === targetId) return true;
+  // A cycle exists if sourceId is reachable from targetId
+  const visited = new Set();
+  const stack = [targetId];
+  while (stack.length > 0) {
+    const curr = stack.pop();
+    if (curr === sourceId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const dep of deps) {
+      const s = typeof dep.source === 'object' ? dep.source._id : dep.source;
+      const t = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      if (s === curr && !visited.has(t)) stack.push(t);
+    }
+  }
+  return false;
+}
+
+function getRiskLevel(count) {
+  if (count >= 4) return { label: 'CRITICAL', color: '#ef4444', bg: '#450a0a' };
+  if (count >= 2) return { label: 'HIGH', color: '#f59e0b', bg: '#451a03' };
+  if (count === 1) return { label: 'MODERATE', color: '#3b82f6', bg: '#172554' };
+  return { label: 'LOW', color: '#10b981', bg: '#052e16' };
+}
+
 export default function App() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [rawServices, setRawServices] = useState([]);
   const [rawDeps, setRawDeps] = useState([]);
   const [selectedService, setSelectedService] = useState(null);
+  const [selectedEdge, setSelectedEdge] = useState(null);
   const [blastIds, setBlastIds] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage'
+  const [noticeMsg, setNoticeMsg] = useState('');
+  const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage' | 'notices'
+
+  // Search & Filter state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [tierFilter, setTierFilter] = useState('All');
 
   // Add Service form state
   const [newName, setNewName] = useState('');
@@ -50,6 +101,18 @@ export default function App() {
   const [depSource, setDepSource] = useState('');
   const [depTarget, setDepTarget] = useState('');
   const [depType, setDepType] = useState('sync');
+
+  // Change Notices state
+  const [noticeServiceId, setNoticeServiceId] = useState('');
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeWindow, setNoticeWindow] = useState('');
+  const [notices, setNotices] = useState([]);
+  const [copiedId, setCopiedId] = useState(null);
+
+  const showToast = (msg) => {
+    setNoticeMsg(msg);
+    setTimeout(() => setNoticeMsg(''), 3000);
+  };
 
   const fetchGraph = useCallback(async () => {
     try {
@@ -72,11 +135,48 @@ export default function App() {
     fetchGraph();
   }, [fetchGraph]);
 
-  // Build React Flow nodes and edges whenever data or blast radius changes
+  // Compute Single Point of Failure (SPOF) across entire graph
+  const spofStats = useMemo(() => {
+    if (rawServices.length === 0) return null;
+    let worst = null;
+    let maxImpact = -1;
+    for (const srv of rawServices) {
+      const impact = computeBlastRadius(srv._id, rawDeps).size;
+      if (impact > maxImpact) {
+        maxImpact = impact;
+        worst = srv;
+      }
+    }
+    return worst ? { service: worst, impact: maxImpact } : null;
+  }, [rawServices, rawDeps]);
+
+  // Filtered services matching search/tier
+  const matchingIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return new Set(
+      rawServices
+        .filter((s) => {
+          const matchesTier = tierFilter === 'All' || s.tier === tierFilter;
+          const matchesQuery =
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            (s.owner || '').toLowerCase().includes(q);
+          return matchesTier && matchesQuery;
+        })
+        .map((s) => s._id)
+    );
+  }, [rawServices, searchQuery, tierFilter]);
+
+  // Build React Flow nodes & edges
   useEffect(() => {
+    const hasFilter = searchQuery.trim() !== '' || tierFilter !== 'All';
+
     const flowNodes = rawServices.map((srv, idx) => {
       const isSelected = selectedService?._id === srv._id;
       const isImpacted = blastIds.has(srv._id);
+      const isMatch = matchingIds.has(srv._id);
+      const dimmed = hasFilter && !isMatch && !isSelected && !isImpacted;
+
       const borderColor = isSelected
         ? '#facc15'
         : isImpacted
@@ -108,6 +208,8 @@ export default function App() {
           borderRadius: 10,
           padding: 10,
           minWidth: 165,
+          opacity: dimmed ? 0.25 : 1,
+          transition: 'opacity 0.2s ease',
           boxShadow: isImpacted
             ? '0 0 14px rgba(239, 68, 68, 0.5)'
             : '0 4px 12px rgba(0, 0, 0, 0.35)',
@@ -118,7 +220,9 @@ export default function App() {
     const flowEdges = rawDeps.map((dep) => {
       const sourceId = typeof dep.source === 'object' ? dep.source._id : dep.source;
       const targetId = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      const isEdgeSelected = selectedEdge?._id === dep._id;
       const isHighlighted =
+        isEdgeSelected ||
         blastIds.has(sourceId) ||
         blastIds.has(targetId) ||
         selectedService?._id === sourceId ||
@@ -131,26 +235,39 @@ export default function App() {
         label: dep.type || '',
         animated: isHighlighted,
         style: {
-          stroke: isHighlighted ? '#ef4444' : '#64748b',
-          strokeWidth: isHighlighted ? 2.5 : 1.5,
+          stroke: isEdgeSelected ? '#facc15' : isHighlighted ? '#ef4444' : '#64748b',
+          strokeWidth: isEdgeSelected ? 3.5 : isHighlighted ? 2.5 : 1.5,
+          cursor: 'pointer',
         },
         labelStyle: { fill: '#e2e8f0', fontSize: 10 },
         labelBgStyle: { fill: '#0f172a' },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: isHighlighted ? '#ef4444' : '#64748b',
+          color: isEdgeSelected ? '#facc15' : isHighlighted ? '#ef4444' : '#64748b',
         },
       };
     });
 
     setNodes(flowNodes);
     setEdges(flowEdges);
-  }, [rawServices, rawDeps, selectedService, blastIds, setNodes, setEdges]);
+  }, [
+    rawServices,
+    rawDeps,
+    selectedService,
+    selectedEdge,
+    blastIds,
+    matchingIds,
+    searchQuery,
+    tierFilter,
+    setNodes,
+    setEdges,
+  ]);
 
   const handleNodeClick = useCallback(
     async (_, node) => {
       const srv = rawServices.find((s) => s._id === node.id);
       if (!srv) return;
+      setSelectedEdge(null);
       setSelectedService(srv);
       setSidebarTab('inspect');
 
@@ -163,26 +280,24 @@ export default function App() {
         ids.delete(srv._id);
         setBlastIds(ids);
       } catch {
-        const visited = new Set();
-        const queue = [srv._id];
-        while (queue.length > 0) {
-          const curr = queue.shift();
-          for (const dep of rawDeps) {
-            const s = typeof dep.source === 'object' ? dep.source._id : dep.source;
-            const t = typeof dep.target === 'object' ? dep.target._id : dep.target;
-            if (s === curr && !visited.has(t) && t !== srv._id) {
-              visited.add(t);
-              queue.push(t);
-            }
-          }
-        }
-        setBlastIds(visited);
+        setBlastIds(computeBlastRadius(srv._id, rawDeps));
       }
     },
     [rawServices, rawDeps]
   );
 
-  // Save dragged node position to MongoDB
+  const handleEdgeClick = useCallback(
+    (_, edge) => {
+      const dep = rawDeps.find((d) => d._id === edge.id);
+      if (!dep) return;
+      setSelectedService(null);
+      setBlastIds(new Set());
+      setSelectedEdge(dep);
+      setSidebarTab('inspect');
+    },
+    [rawDeps]
+  );
+
   const handleNodeDragStop = useCallback(async (_, node) => {
     const newPos = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
     setRawServices((prev) =>
@@ -208,11 +323,16 @@ export default function App() {
         owner: newOwner.trim() || 'Unassigned',
         environment: newEnv,
         tier: newTier,
-        position: { x: 250 + Math.round(Math.random() * 200), y: 150 + Math.round(Math.random() * 150) },
+        position: {
+          x: 220 + Math.round(Math.random() * 240),
+          y: 150 + Math.round(Math.random() * 160),
+        },
       });
       setNewName('');
       setNewOwner('');
       setNewTier('Standard');
+      setError('');
+      showToast('Service added.');
       await fetchGraph();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to add service.');
@@ -224,6 +344,7 @@ export default function App() {
       await axios.delete(`${API_BASE}/services/${id}`);
       setSelectedService(null);
       setBlastIds(new Set());
+      showToast('Service deleted.');
       await fetchGraph();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to delete service.');
@@ -232,7 +353,11 @@ export default function App() {
 
   const handleAddDependency = async (e) => {
     e.preventDefault();
-    if (!depSource || !depTarget || depSource === depTarget) return;
+    if (!depSource || !depTarget) return;
+    if (wouldCreateCycle(depSource, depTarget, rawDeps)) {
+      setError('Blocked: adding this dependency would create a circular dependency loop (cycle).');
+      return;
+    }
     try {
       await axios.post(`${API_BASE}/dependencies`, {
         source: depSource,
@@ -241,15 +366,79 @@ export default function App() {
       });
       setDepSource('');
       setDepTarget('');
+      setError('');
+      showToast('Dependency connected.');
       await fetchGraph();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to add dependency.');
     }
   };
 
+  const handleDeleteDependency = async (id) => {
+    try {
+      await axios.delete(`${API_BASE}/dependencies/${id}`);
+      setSelectedEdge(null);
+      showToast('Dependency deleted.');
+      await fetchGraph();
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to delete dependency.');
+    }
+  };
+
+  const handleCreateNotice = (e) => {
+    e.preventDefault();
+    if (!noticeServiceId || !noticeTitle.trim()) return;
+    const srv = rawServices.find((s) => s._id === noticeServiceId);
+    if (!srv) return;
+    const impactedSet = computeBlastRadius(srv._id, rawDeps);
+    const impactedServices = rawServices.filter((s) => impactedSet.has(s._id));
+    const uniqueOwners = [
+      ...new Set(impactedServices.map((s) => s.owner).filter((o) => o && o !== 'Unassigned')),
+    ];
+    const risk = getRiskLevel(impactedServices.length);
+
+    const notice = {
+      id: Date.now(),
+      serviceName: srv.name,
+      title: noticeTitle.trim(),
+      window: noticeWindow.trim() || 'TBD',
+      risk,
+      impactedNames: impactedServices.map((s) => s.name),
+      ownersToNotify: uniqueOwners,
+      createdAt: new Date().toLocaleTimeString(),
+    };
+    setNotices((prev) => [notice, ...prev]);
+    setNoticeTitle('');
+    setNoticeWindow('');
+    showToast('Change notice generated!');
+  };
+
+  const copyAlertText = (notice) => {
+    const text = [
+      `[${notice.risk.label} RISK] Change Notice: ${notice.title}`,
+      `Target Service: ${notice.serviceName}`,
+      `Window: ${notice.window}`,
+      `Blast Radius (${notice.impactedNames.length}): ${
+        notice.impactedNames.length ? notice.impactedNames.join(', ') : 'None'
+      }`,
+      `Owners to Notify: ${
+        notice.ownersToNotify.length ? notice.ownersToNotify.join(', ') : 'None'
+      }`,
+    ].join('\n');
+    navigator.clipboard.writeText(text);
+    setCopiedId(notice.id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
   const clearSelection = () => {
     setSelectedService(null);
+    setSelectedEdge(null);
     setBlastIds(new Set());
+  };
+
+  const getServiceName = (ref) => {
+    const id = typeof ref === 'object' ? ref._id : ref;
+    return rawServices.find((s) => s._id === id)?.name || id;
   };
 
   if (loading) {
@@ -264,29 +453,79 @@ export default function App() {
     <div style={{ display: 'flex', width: '100%', height: '100%' }}>
       {/* Main Graph Canvas */}
       <div style={{ flex: 1, position: 'relative' }}>
+        {/* Top-Left Title + SPOF KPI */}
         <div
           style={{
             position: 'absolute',
             top: 14,
             left: 14,
             zIndex: 10,
-            background: 'rgba(15, 23, 42, 0.9)',
+            background: 'rgba(15, 23, 42, 0.92)',
             border: '1px solid #334155',
             borderRadius: 10,
-            padding: '10px 16px',
+            padding: '10px 14px',
+            minWidth: 210,
           }}
         >
           <div style={{ fontSize: 16, fontWeight: 700 }}>DepMap</div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>
             {rawServices.length} services • {rawDeps.length} dependencies
           </div>
+          {spofStats && spofStats.impact > 0 && (
+            <div
+              style={{
+                marginTop: 8,
+                paddingTop: 8,
+                borderTop: '1px solid #334155',
+                fontSize: 11,
+                color: '#fca5a5',
+              }}
+            >
+              <strong>SPOF:</strong> {spofStats.service.name} ({spofStats.impact} downstream)
+            </div>
+          )}
         </div>
 
+        {/* Top-Right Search & Tier Filter */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 14,
+            right: 14,
+            zIndex: 10,
+            display: 'flex',
+            gap: 8,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: '1px solid #334155',
+            borderRadius: 10,
+            padding: '8px 10px',
+          }}
+        >
+          <input
+            style={{ ...inputStyle, width: 170 }}
+            placeholder="Search service or owner..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <select
+            style={{ ...inputStyle, width: 105 }}
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value)}
+          >
+            <option value="All">All Tiers</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Standard">Standard</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+
+        {/* Error Banner */}
         {error && (
           <div
             style={{
               position: 'absolute',
-              top: 76,
+              top: 104,
               left: 14,
               zIndex: 10,
               background: '#7f1d1d',
@@ -294,9 +533,31 @@ export default function App() {
               padding: '8px 12px',
               borderRadius: 8,
               fontSize: 12,
+              maxWidth: 340,
             }}
           >
             {error}
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {noticeMsg && (
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 18,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 10,
+              background: '#059669',
+              color: '#fff',
+              padding: '8px 16px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {noticeMsg}
           </div>
         )}
 
@@ -306,6 +567,7 @@ export default function App() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodeClick={handleNodeClick}
+          onEdgeClick={handleEdgeClick}
           onNodeDragStop={handleNodeDragStop}
           fitView
         >
@@ -318,7 +580,7 @@ export default function App() {
       {/* Right Sidebar */}
       <div
         style={{
-          width: 310,
+          width: 330,
           background: '#1e293b',
           borderLeft: '1px solid #334155',
           padding: 16,
@@ -326,49 +588,97 @@ export default function App() {
         }}
       >
         {/* Tabs */}
-        <div style={{ display: 'flex', gap: 6, marginBottom: 16 }}>
-          <button
-            onClick={() => setSidebarTab('inspect')}
-            style={{
-              flex: 1,
-              padding: '7px 10px',
-              borderRadius: 6,
-              border: 'none',
-              background: sidebarTab === 'inspect' ? '#3b82f6' : '#0f172a',
-              color: '#fff',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            Inspector
-          </button>
-          <button
-            onClick={() => setSidebarTab('manage')}
-            style={{
-              flex: 1,
-              padding: '7px 10px',
-              borderRadius: 6,
-              border: 'none',
-              background: sidebarTab === 'manage' ? '#3b82f6' : '#0f172a',
-              color: '#fff',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            + Manage Graph
-          </button>
+        <div style={{ display: 'flex', gap: 5, marginBottom: 16 }}>
+          {[
+            { id: 'inspect', label: 'Inspector' },
+            { id: 'manage', label: '+ Manage' },
+            { id: 'notices', label: 'Notices' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setSidebarTab(tab.id)}
+              style={{
+                flex: 1,
+                padding: '7px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: sidebarTab === tab.id ? '#3b82f6' : '#0f172a',
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {sidebarTab === 'inspect' ? (
+        {/* TAB 1: INSPECTOR */}
+        {sidebarTab === 'inspect' && (
           <>
             <h2 style={{ fontSize: 15, marginBottom: 10 }}>Blast Radius Inspector</h2>
 
-            {!selectedService ? (
+            {selectedEdge ? (
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                  Dependency Selected
+                </div>
+                <div
+                  style={{
+                    background: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    padding: 12,
+                    fontSize: 12,
+                    marginBottom: 12,
+                  }}
+                >
+                  <div>
+                    <strong>{getServiceName(selectedEdge.source)}</strong> →{' '}
+                    <strong>{getServiceName(selectedEdge.target)}</strong>
+                  </div>
+                  <div style={{ color: '#94a3b8', marginTop: 4 }}>
+                    Type: {selectedEdge.type || 'sync'}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <button
+                    onClick={() => handleDeleteDependency(selectedEdge._id)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: '1px solid #ef4444',
+                      background: '#450a0a',
+                      color: '#fca5a5',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Delete Dependency
+                  </button>
+                  <button
+                    onClick={clearSelection}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: 'none',
+                      background: '#334155',
+                      color: '#fff',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : !selectedService ? (
               <p style={{ fontSize: 13, color: '#94a3b8', lineHeight: 1.5 }}>
-                Click any service node on the graph to inspect its metadata and highlight its blast
-                radius. Drag nodes to rearrange them.
+                Click any <strong>service node</strong> to inspect its blast radius, or click any{' '}
+                <strong>arrow</strong> to delete a dependency.
               </p>
             ) : (
               <div>
@@ -459,9 +769,11 @@ export default function App() {
               </div>
             )}
           </>
-        ) : (
+        )}
+
+        {/* TAB 2: MANAGE GRAPH */}
+        {sidebarTab === 'manage' && (
           <div style={{ display: 'grid', gap: 18 }}>
-            {/* Add Service Form */}
             <form onSubmit={handleAddService} style={{ display: 'grid', gap: 8 }}>
               <h3 style={{ fontSize: 14 }}>Add Service</h3>
               <input
@@ -514,9 +826,8 @@ export default function App() {
               </button>
             </form>
 
-            {/* Add Dependency Form */}
             <form onSubmit={handleAddDependency} style={{ display: 'grid', gap: 8 }}>
-              <h3 style={{ fontSize: 14 }}>Add Dependency</h3>
+              <h3 style={{ fontSize: 14 }}>Add Dependency (Cycle-Safe)</h3>
               <select
                 style={inputStyle}
                 value={depSource}
@@ -567,6 +878,110 @@ export default function App() {
                 + Connect Services
               </button>
             </form>
+          </div>
+        )}
+
+        {/* TAB 3: CHANGE NOTICES */}
+        {sidebarTab === 'notices' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <form onSubmit={handleCreateNotice} style={{ display: 'grid', gap: 8 }}>
+              <h3 style={{ fontSize: 14 }}>Generate Change Notice</h3>
+              <select
+                style={inputStyle}
+                value={noticeServiceId}
+                onChange={(e) => setNoticeServiceId(e.target.value)}
+                required
+              >
+                <option value="">Select target service...</option>
+                {rawServices.map((s) => (
+                  <option key={s._id} value={s._id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                style={inputStyle}
+                placeholder="Planned change (e.g. Schema v2 migration)"
+                value={noticeTitle}
+                onChange={(e) => setNoticeTitle(e.target.value)}
+                required
+              />
+              <input
+                style={inputStyle}
+                placeholder="Window (e.g. Fri 11:00 PM IST)"
+                value={noticeWindow}
+                onChange={(e) => setNoticeWindow(e.target.value)}
+              />
+              <button
+                type="submit"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: '#f59e0b',
+                  color: '#0f172a',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Generate Alert
+              </button>
+            </form>
+
+            {notices.length > 0 && (
+              <div style={{ display: 'grid', gap: 10 }}>
+                {notices.map((n) => (
+                  <div
+                    key={n.id}
+                    style={{
+                      background: '#0f172a',
+                      border: `1px solid ${n.risk.color}`,
+                      borderRadius: 8,
+                      padding: 10,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        marginBottom: 4,
+                      }}
+                    >
+                      <span style={{ fontWeight: 700, color: n.risk.color }}>
+                        {n.risk.label} RISK
+                      </span>
+                      <span style={{ color: '#64748b', fontSize: 11 }}>{n.createdAt}</span>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{n.title}</div>
+                    <div style={{ color: '#94a3b8', marginTop: 2 }}>
+                      {n.serviceName} • {n.window}
+                    </div>
+                    <div style={{ marginTop: 6, color: '#cbd5e1' }}>
+                      <strong>Owners to notify:</strong>{' '}
+                      {n.ownersToNotify.length ? n.ownersToNotify.join(', ') : 'None'}
+                    </div>
+                    <button
+                      onClick={() => copyAlertText(n)}
+                      style={{
+                        marginTop: 8,
+                        width: '100%',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: 'none',
+                        background: '#334155',
+                        color: '#fff',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {copiedId === n.id ? 'Copied!' : 'Copy Alert for Slack / Email'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
