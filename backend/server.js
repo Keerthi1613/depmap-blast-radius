@@ -1,36 +1,30 @@
 require('dotenv').config();
 const express = require('express');
+const mongoose = require('mongoose');
 const cors = require('cors');
-const connectDB = require('./config/db');
-const errorHandler = require('./middleware/errorHandler');
-
-const serviceRoutes = require('./routes/serviceRoutes');
-const dependencyRoutes = require('./routes/dependencyRoutes');
-const noticeRoutes = require('./routes/noticeRoutes');
 
 const app = express();
-
 app.use(cors());
 app.use(express.json());
 
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok' });
 });
 
-app.use('/api/services', serviceRoutes);
-app.use('/api/dependencies', dependencyRoutes);
-app.use('/api/notices', noticeRoutes);
-
-app.use(errorHandler);
+// Routes
+app.use('/api/auth', require('./routes/auth'));
+app.use('/api/services', require('./routes/serviceRoutes'));
+app.use('/api/dependencies', require('./routes/dependencyRoutes'));
 
 const PORT = process.env.PORT || 5000;
 
-if (require.main === module) {
-  connectDB().then(() => {
-    app.listen(PORT, () => {
-      console.log(`DepMap API running on http://localhost:${PORT}`);
-    });
+mongoose
+  .connect(process.env.MONGO_URI)
+  .then(() => {
+    console.log('Connected to MongoDB Atlas');
+    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+  })
+  .catch((err) => {
+    console.error('MongoDB connection error:', err.message);
   });
-}
-
-module.exports = app;

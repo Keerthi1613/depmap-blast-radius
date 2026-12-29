@@ -154,6 +154,17 @@ export default function App() {
   const [noticeMsg, setNoticeMsg] = useState('');
   const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage' | 'notices'
 
+  // Auth (RBAC) state
+  const [token, setToken] = useState(() => localStorage.getItem('depmap_token') || '');
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginReason, setLoginReason] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const isAdmin = Boolean(token);
+
   // Search, Filter & Undo Layout state
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState('All');
@@ -181,6 +192,63 @@ export default function App() {
   const showToast = (msg) => {
     setNoticeMsg(msg);
     setTimeout(() => setNoticeMsg(''), 3000);
+  };
+
+  // Auth header helper for protected API calls
+  const authHeaders = useCallback(
+    () => (token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    [token]
+  );
+
+  // Prompt Admin Login modal with a friendly reason message
+  const requireAdminAction = (reason) => {
+    if (isAdmin) return true;
+    setLoginReason(reason);
+    setLoginError('');
+    setShowLoginModal(true);
+    return false;
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError('');
+    try {
+      const res = await axios.post(`${API_BASE}/auth/login`, {
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      const jwt = res.data.token;
+      localStorage.setItem('depmap_token', jwt);
+      setToken(jwt);
+      setShowLoginModal(false);
+      setLoginPassword('');
+      setLoginReason('');
+      showToast('Logged in as Admin! Edit controls unlocked.');
+    } catch (err) {
+      setLoginError(err.response?.data?.message || 'Invalid email or password.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('depmap_token');
+    setToken('');
+    if (sidebarTab === 'manage') setSidebarTab('inspect');
+    showToast('Switched to Viewer (Read-Only) mode.');
+  };
+
+  // Handle expired/invalid token responses automatically
+  const handleAuthError = (err, fallbackMsg) => {
+    if (err.response?.status === 401) {
+      localStorage.removeItem('depmap_token');
+      setToken('');
+      setLoginReason('Your Admin session expired. Please log in again to continue.');
+      setShowLoginModal(true);
+      return;
+    }
+    setError(err.response?.data?.message || fallbackMsg);
   };
 
   const fetchGraph = useCallback(async () => {
@@ -228,7 +296,6 @@ export default function App() {
   const hasFilter =
     searchQuery.trim() !== '' || tierFilter !== 'All' || ownerFilter !== 'All';
 
-  // Filtered services matching search/tier/owner
   const matchingIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return new Set(
@@ -380,21 +447,21 @@ export default function App() {
     [rawDeps]
   );
 
-  const handleNodeDragStop = useCallback(async (_, node) => {
-    const newPos = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
-    setRawServices((prev) =>
-      prev.map((s) => (s._id === node.id ? { ...s, position: newPos } : s))
-    );
-    try {
-      await axios.patch(`${API_BASE}/services/${node.id}`, { position: newPos });
-    } catch {
+  const handleNodeDragStop = useCallback(
+    async (_, node) => {
+      const newPos = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
+      setRawServices((prev) =>
+        prev.map((s) => (s._id === node.id ? { ...s, position: newPos } : s))
+      );
+      if (!isAdmin) return; // Viewers can rearrange locally, only Admins persist to DB
       try {
-        await axios.put(`${API_BASE}/services/${node.id}`, { position: newPos });
+        await axios.patch(`${API_BASE}/services/${node.id}`, { position: newPos }, authHeaders());
       } catch (err) {
-        console.warn('Could not persist node position:', err?.message);
+        handleAuthError(err, 'Could not save node position.');
       }
-    }
-  }, []);
+    },
+    [isAdmin, authHeaders]
+  );
 
   const handleAutoLayout = async () => {
     const backup = new Map(rawServices.map((s) => [s._id, s.position]));
@@ -404,15 +471,18 @@ export default function App() {
     setRawServices((prev) =>
       prev.map((s) => ({ ...s, position: positions.get(s._id) || s.position }))
     );
-    showToast('Auto-layout applied! Click Undo Layout to revert.');
 
+    if (!isAdmin) {
+      showToast('Auto-layout preview applied (Admin login required to save).');
+      return;
+    }
+
+    showToast('Auto-layout applied! Click Undo Layout to revert.');
     await Promise.allSettled(
       rawServices.map((s) => {
         const pos = positions.get(s._id);
         if (!pos) return Promise.resolve();
-        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }).catch(() =>
-          axios.put(`${API_BASE}/services/${s._id}`, { position: pos })
-        );
+        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }, authHeaders());
       })
     );
   };
@@ -422,15 +492,15 @@ export default function App() {
     setRawServices((prev) =>
       prev.map((s) => ({ ...s, position: prevPositions.get(s._id) || s.position }))
     );
-    await Promise.allSettled(
-      rawServices.map((s) => {
-        const pos = prevPositions.get(s._id);
-        if (!pos) return Promise.resolve();
-        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }).catch(() =>
-          axios.put(`${API_BASE}/services/${s._id}`, { position: pos })
-        );
-      })
-    );
+    if (isAdmin) {
+      await Promise.allSettled(
+        rawServices.map((s) => {
+          const pos = prevPositions.get(s._id);
+          if (!pos) return Promise.resolve();
+          return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }, authHeaders());
+        })
+      );
+    }
     setPrevPositions(null);
     showToast('Previous layout restored!');
   };
@@ -453,18 +523,23 @@ export default function App() {
 
   const handleAddService = async (e) => {
     e.preventDefault();
+    if (!requireAdminAction('Admin login required to add a new service.')) return;
     if (!newName.trim()) return;
     try {
-      await axios.post(`${API_BASE}/services`, {
-        name: newName.trim(),
-        owner: newOwner.trim() || 'Unassigned',
-        environment: newEnv,
-        tier: newTier,
-        position: {
-          x: 220 + Math.round(Math.random() * 240),
-          y: 150 + Math.round(Math.random() * 160),
+      await axios.post(
+        `${API_BASE}/services`,
+        {
+          name: newName.trim(),
+          owner: newOwner.trim() || 'Unassigned',
+          environment: newEnv,
+          tier: newTier,
+          position: {
+            x: 220 + Math.round(Math.random() * 240),
+            y: 150 + Math.round(Math.random() * 160),
+          },
         },
-      });
+        authHeaders()
+      );
       setNewName('');
       setNewOwner('');
       setNewTier('Standard');
@@ -472,53 +547,60 @@ export default function App() {
       showToast('Service added.');
       await fetchGraph();
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to add service.');
+      handleAuthError(err, 'Failed to add service.');
     }
   };
 
   const handleDeleteService = async (id) => {
+    if (!requireAdminAction('Admin login required to delete a service.')) return;
     try {
-      await axios.delete(`${API_BASE}/services/${id}`);
+      await axios.delete(`${API_BASE}/services/${id}`, authHeaders());
       setSelectedService(null);
       setBlastIds(new Set());
       showToast('Service deleted.');
       await fetchGraph();
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to delete service.');
+      handleAuthError(err, 'Failed to delete service.');
     }
   };
 
   const handleAddDependency = async (e) => {
     e.preventDefault();
+    if (!requireAdminAction('Admin login required to add a dependency.')) return;
     if (!depSource || !depTarget) return;
     if (wouldCreateCycle(depSource, depTarget, rawDeps)) {
       setError('Blocked: adding this dependency would create a circular dependency loop (cycle).');
       return;
     }
     try {
-      await axios.post(`${API_BASE}/dependencies`, {
-        source: depSource,
-        target: depTarget,
-        type: depType,
-      });
+      await axios.post(
+        `${API_BASE}/dependencies`,
+        {
+          source: depSource,
+          target: depTarget,
+          type: depType,
+        },
+        authHeaders()
+      );
       setDepSource('');
       setDepTarget('');
       setError('');
       showToast('Dependency connected.');
       await fetchGraph();
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to add dependency.');
+      handleAuthError(err, 'Failed to add dependency.');
     }
   };
 
   const handleDeleteDependency = async (id) => {
+    if (!requireAdminAction('Admin login required to delete a dependency.')) return;
     try {
-      await axios.delete(`${API_BASE}/dependencies/${id}`);
+      await axios.delete(`${API_BASE}/dependencies/${id}`, authHeaders());
       setSelectedEdge(null);
       showToast('Dependency deleted.');
       await fetchGraph();
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to delete dependency.');
+      handleAuthError(err, 'Failed to delete dependency.');
     }
   };
 
@@ -587,7 +669,7 @@ export default function App() {
   }
 
   return (
-    <div style={{ display: 'flex', width: '100%', height: '100%' }}>
+    <div style={{ display: 'flex', width: '100%', height: '100%', position: 'relative' }}>
       {/* Main Graph Canvas */}
       <div style={{ flex: 1, position: 'relative' }}>
         {/* Top-Left Title + SPOF KPI */}
@@ -623,7 +705,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Top-Right Search, Filters & Toolbar */}
+        {/* Top-Right Search, Filters, Auth Badge & Toolbar */}
         <div
           style={{
             position: 'absolute',
@@ -633,17 +715,18 @@ export default function App() {
             display: 'flex',
             flexWrap: 'wrap',
             justifyContent: 'flex-end',
+            alignItems: 'center',
             gap: 6,
             background: 'rgba(15, 23, 42, 0.92)',
             border: '1px solid #334155',
             borderRadius: 10,
             padding: '8px 10px',
-            maxWidth: 680,
+            maxWidth: 740,
           }}
         >
           <input
             list="depmap-search-suggestions"
-            style={{ ...inputStyle, width: 155 }}
+            style={{ ...inputStyle, width: 145 }}
             placeholder="Search service..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -655,7 +738,7 @@ export default function App() {
           </datalist>
 
           <select
-            style={{ ...inputStyle, width: 110 }}
+            style={{ ...inputStyle, width: 105 }}
             value={ownerFilter}
             onChange={(e) => setOwnerFilter(e.target.value)}
           >
@@ -668,7 +751,7 @@ export default function App() {
           </select>
 
           <select
-            style={{ ...inputStyle, width: 100 }}
+            style={{ ...inputStyle, width: 95 }}
             value={tierFilter}
             onChange={(e) => setTierFilter(e.target.value)}
           >
@@ -705,6 +788,34 @@ export default function App() {
           <button onClick={handleExportJSON} style={toolBtnStyle} title="Download topology JSON">
             Export JSON
           </button>
+
+          {/* Role Badge + Login/Logout */}
+          {isAdmin ? (
+            <button
+              onClick={handleLogout}
+              style={{
+                ...toolBtnStyle,
+                background: '#064e3b',
+                borderColor: '#10b981',
+                color: '#a7f3d0',
+              }}
+              title="Switch back to Viewer mode"
+            >
+              Admin • Logout
+            </button>
+          ) : (
+            <button
+              onClick={() => requireAdminAction('Log in as Admin to add, edit, or delete services.')}
+              style={{
+                ...toolBtnStyle,
+                background: '#1e3a8a',
+                borderColor: '#3b82f6',
+                color: '#bfdbfe',
+              }}
+            >
+              Viewer • Admin Login
+            </button>
+          )}
         </div>
 
         {/* Error Banner */}
@@ -776,29 +887,61 @@ export default function App() {
       >
         {/* Tabs */}
         <div style={{ display: 'flex', gap: 5, marginBottom: 16 }}>
-          {[
-            { id: 'inspect', label: 'Inspector' },
-            { id: 'manage', label: '+ Manage' },
-            { id: 'notices', label: 'Notices' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setSidebarTab(tab.id)}
-              style={{
-                flex: 1,
-                padding: '7px 8px',
-                borderRadius: 6,
-                border: 'none',
-                background: sidebarTab === tab.id ? '#3b82f6' : '#0f172a',
-                color: '#fff',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
+          <button
+            onClick={() => setSidebarTab('inspect')}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'inspect' ? '#3b82f6' : '#0f172a',
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Inspector
+          </button>
+
+          <button
+            onClick={() => {
+              if (!requireAdminAction('Admin login required to manage services and dependencies.')) {
+                return;
+              }
+              setSidebarTab('manage');
+            }}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'manage' ? '#3b82f6' : '#0f172a',
+              color: isAdmin ? '#fff' : '#94a3b8',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {isAdmin ? '+ Manage' : '🔒 Manage'}
+          </button>
+
+          <button
+            onClick={() => setSidebarTab('notices')}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'notices' ? '#3b82f6' : '#0f172a',
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Notices
+          </button>
         </div>
 
         {/* TAB 1: INSPECTOR */}
@@ -837,13 +980,13 @@ export default function App() {
                       padding: '8px 12px',
                       borderRadius: 6,
                       border: '1px solid #ef4444',
-                      background: '#450a0a',
+                      background: isAdmin ? '#450a0a' : 'transparent',
                       color: '#fca5a5',
                       fontWeight: 600,
                       cursor: 'pointer',
                     }}
                   >
-                    Delete Dependency
+                    {isAdmin ? 'Delete Dependency' : '🔒 Delete Dependency'}
                   </button>
                   <button
                     onClick={clearSelection}
@@ -865,7 +1008,7 @@ export default function App() {
             ) : !selectedService ? (
               <p style={{ fontSize: 13, color: '#94a3b8', lineHeight: 1.5 }}>
                 Click any <strong>service node</strong> to inspect its blast radius, or click any{' '}
-                <strong>arrow</strong> to delete a dependency.
+                <strong>arrow</strong> to inspect or delete a dependency.
               </p>
             ) : (
               <div>
@@ -950,7 +1093,7 @@ export default function App() {
                       cursor: 'pointer',
                     }}
                   >
-                    Delete Service
+                    {isAdmin ? 'Delete Service' : '🔒 Delete Service'}
                   </button>
                 </div>
               </div>
@@ -958,8 +1101,8 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 2: MANAGE GRAPH */}
-        {sidebarTab === 'manage' && (
+        {/* TAB 2: MANAGE GRAPH (ADMIN) */}
+        {sidebarTab === 'manage' && isAdmin && (
           <div style={{ display: 'grid', gap: 18 }}>
             <form onSubmit={handleAddService} style={{ display: 'grid', gap: 8 }}>
               <h3 style={{ fontSize: 14 }}>Add Service</h3>
@@ -1172,6 +1315,111 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Admin Login Modal */}
+      {showLoginModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.78)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 100,
+          }}
+          onClick={() => setShowLoginModal(false)}
+        >
+          <form
+            onSubmit={handleLogin}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 340,
+              background: '#1e293b',
+              border: '1px solid #334155',
+              borderRadius: 12,
+              padding: 20,
+              display: 'grid',
+              gap: 12,
+              boxShadow: '0 20px 50px rgba(0,0,0,0.5)',
+            }}
+          >
+            <div>
+              <h2 style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                🔒 Admin Login
+              </h2>
+              <p style={{ fontSize: 12, color: '#cbd5e1', marginTop: 4 }}>
+                {loginReason || 'Enter Admin credentials to modify the dependency graph.'}
+              </p>
+            </div>
+
+            {loginError && (
+              <div
+                style={{
+                  background: '#7f1d1d',
+                  color: '#fecaca',
+                  padding: '7px 10px',
+                  borderRadius: 6,
+                  fontSize: 12,
+                }}
+              >
+                {loginError}
+              </div>
+            )}
+
+            <input
+              type="email"
+              style={inputStyle}
+              placeholder="Admin email"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              required
+              autoFocus
+            />
+            <input
+              type="password"
+              style={inputStyle}
+              placeholder="Admin password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              required
+            />
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+              <button
+                type="submit"
+                disabled={loggingIn}
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: '#3b82f6',
+                  color: '#fff',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {loggingIn ? 'Signing in...' : 'Sign In'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLoginModal(false)}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: '1px solid #334155',
+                  background: 'transparent',
+                  color: '#cbd5e1',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
