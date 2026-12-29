@@ -1,0 +1,62 @@
+/**
+ * Computes downstream blast radius using BFS.
+ * Edge convention: source -> target means "target depends on source".
+ * Depth 1 = direct dependent (red), Depth >= 2 = indirect dependent (orange).
+ */
+function calculateBlastRadius(startServiceId, services, dependencies) {
+  const startId = startServiceId.toString();
+
+  const serviceMap = new Map();
+  for (const svc of services) {
+    serviceMap.set(svc._id.toString(), svc);
+  }
+
+  const adj = new Map();
+  for (const dep of dependencies) {
+    const src = dep.source.toString();
+    const tgt = dep.target.toString();
+    if (!adj.has(src)) adj.set(src, []);
+    adj.get(src).push(tgt);
+  }
+
+  const visited = new Set([startId]);
+  const queue = [{ id: startId, depth: 0 }];
+  const impacted = [];
+  const ownerSet = new Set();
+
+  while (queue.length > 0) {
+    const { id, depth } = queue.shift();
+    const neighbors = adj.get(id) || [];
+
+    for (const nextId of neighbors) {
+      if (visited.has(nextId)) continue;
+      visited.add(nextId);
+
+      const nextDepth = depth + 1;
+      const svc = serviceMap.get(nextId);
+
+      if (svc) {
+        impacted.push({
+          serviceId: svc._id.toString(),
+          name: svc.name,
+          owner: svc.owner,
+          depth: nextDepth,
+          impactLevel: nextDepth === 1 ? 'direct' : 'indirect',
+        });
+        if (svc.owner) ownerSet.add(svc.owner);
+      }
+
+      queue.push({ id: nextId, depth: nextDepth });
+    }
+  }
+
+  return {
+    sourceServiceId: startId,
+    directCount: impacted.filter((i) => i.impactLevel === 'direct').length,
+    indirectCount: impacted.filter((i) => i.impactLevel === 'indirect').length,
+    impactedServices: impacted,
+    ownersToNotify: Array.from(ownerSet),
+  };
+}
+
+module.exports = { calculateBlastRadius };
