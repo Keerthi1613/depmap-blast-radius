@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const requireAuth = require('../middleware/auth');
 const Dependency = require('../models/Dependency');
@@ -53,6 +54,10 @@ router.post('/', requireAuth, async (req, res, next) => {
       return res.status(400).json({ message: 'source and target are required' });
     }
 
+    if (!mongoose.isValidObjectId(source) || !mongoose.isValidObjectId(target)) {
+      return res.status(400).json({ message: 'Invalid source or target service ID' });
+    }
+
     if (String(source) === String(target)) {
       return res.status(400).json({ message: 'Self-dependencies are not allowed' });
     }
@@ -94,6 +99,10 @@ router.post('/', requireAuth, async (req, res, next) => {
 // Protected: Delete a dependency edge (Admin only)
 router.delete('/:id', requireAuth, async (req, res, next) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid dependency ID' });
+    }
+
     const deleted = await Dependency.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: 'Dependency not found' });
     res.json({ message: 'Dependency deleted' });

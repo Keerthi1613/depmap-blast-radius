@@ -3,16 +3,28 @@
  * Edge convention: source -> target means "target depends on source".
  * Depth 1 = direct dependent (red), Depth >= 2 = indirect dependent (orange).
  */
-function calculateBlastRadius(startServiceId, services, dependencies) {
+function calculateBlastRadius(startServiceId, services = [], dependencies = []) {
+  if (startServiceId === null || startServiceId === undefined) {
+    return {
+      sourceServiceId: '',
+      directCount: 0,
+      indirectCount: 0,
+      impactedServices: [],
+      ownersToNotify: [],
+    };
+  }
+
   const startId = startServiceId.toString();
 
   const serviceMap = new Map();
   for (const svc of services) {
+    if (!svc || !svc._id) continue;
     serviceMap.set(svc._id.toString(), svc);
   }
 
   const adj = new Map();
   for (const dep of dependencies) {
+    if (!dep || !dep.source || !dep.target) continue;
     const src = dep.source.toString();
     const tgt = dep.target.toString();
     if (!adj.has(src)) adj.set(src, []);
