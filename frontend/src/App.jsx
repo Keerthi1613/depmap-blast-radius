@@ -154,10 +154,11 @@ export default function App() {
   const [noticeMsg, setNoticeMsg] = useState('');
   const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage' | 'notices'
 
-  // Search & Filter state
+  // Search, Filter & Undo Layout state
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState('All');
   const [ownerFilter, setOwnerFilter] = useState('All');
+  const [prevPositions, setPrevPositions] = useState(null);
 
   // Add Service form state
   const [newName, setNewName] = useState('');
@@ -203,7 +204,7 @@ export default function App() {
     fetchGraph();
   }, [fetchGraph]);
 
-  // Unique owners for dropdown filter
+  // Unique owners for dropdown filter (auto-updates when services change)
   const uniqueOwners = useMemo(
     () => [...new Set(rawServices.map((s) => s.owner).filter(Boolean))].sort(),
     [rawServices]
@@ -396,12 +397,15 @@ export default function App() {
   }, []);
 
   const handleAutoLayout = async () => {
+    const backup = new Map(rawServices.map((s) => [s._id, s.position]));
+    setPrevPositions(backup);
+
     const positions = computeAutoLayout(rawServices, rawDeps);
     setRawServices((prev) =>
       prev.map((s) => ({ ...s, position: positions.get(s._id) || s.position }))
     );
-    showToast('Auto-layout applied!');
-    // Persist new positions to MongoDB
+    showToast('Auto-layout applied! Click Undo Layout to revert.');
+
     await Promise.allSettled(
       rawServices.map((s) => {
         const pos = positions.get(s._id);
@@ -411,6 +415,24 @@ export default function App() {
         );
       })
     );
+  };
+
+  const handleUndoLayout = async () => {
+    if (!prevPositions) return;
+    setRawServices((prev) =>
+      prev.map((s) => ({ ...s, position: prevPositions.get(s._id) || s.position }))
+    );
+    await Promise.allSettled(
+      rawServices.map((s) => {
+        const pos = prevPositions.get(s._id);
+        if (!pos) return Promise.resolve();
+        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }).catch(() =>
+          axios.put(`${API_BASE}/services/${s._id}`, { position: pos })
+        );
+      })
+    );
+    setPrevPositions(null);
+    showToast('Previous layout restored!');
   };
 
   const handleExportJSON = () => {
@@ -616,7 +638,7 @@ export default function App() {
             border: '1px solid #334155',
             borderRadius: 10,
             padding: '8px 10px',
-            maxWidth: 620,
+            maxWidth: 680,
           }}
         >
           <input
@@ -669,6 +691,16 @@ export default function App() {
           <button onClick={handleAutoLayout} style={toolBtnStyle} title="Organize left to right">
             Auto-Layout
           </button>
+
+          {prevPositions && (
+            <button
+              onClick={handleUndoLayout}
+              style={{ ...toolBtnStyle, borderColor: '#f59e0b', color: '#fde68a' }}
+              title="Restore positions from before Auto-Layout"
+            >
+              Undo Layout
+            </button>
+          )}
 
           <button onClick={handleExportJSON} style={toolBtnStyle} title="Download topology JSON">
             Export JSON
