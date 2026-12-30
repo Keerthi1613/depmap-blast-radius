@@ -1,3 +1,4 @@
+import { formatShort, formatLong, nextHour, plusOneHour, tonight8, tomorrow9 } from './dates.js';
 import DepMapLogo from './DepMapLogo.jsx';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import ReactFlow, {
@@ -11,7 +12,7 @@ import ReactFlow, {
 import 'reactflow/dist/style.css';
 import axios from 'axios';
 
-import { tierColors, inputStyle, getRiskLevel , localImpact } from './shared.js';
+import { tierColors, inputStyle, getRiskLevel , localImpact, toolBtnStyle } from './shared.js';
 import Toolbar from './Toolbar.jsx';
 import InspectorPanel from './InspectorPanel.jsx';
 import ServiceModal from './ServiceModal.jsx';
@@ -158,7 +159,7 @@ export default function App() {
   // Change Notices state
   const [noticeServiceId, setNoticeServiceId] = useState('');
   const [noticeTitle, setNoticeTitle] = useState('');
-  const [noticeWindow, setNoticeWindow] = useState('');
+  const [noticeWindow, setNoticeWindow] = useState(nextHour);
   const [notices, setNotices] = useState([]);
   const [copiedId, setCopiedId] = useState(null);
 
@@ -595,11 +596,12 @@ export default function App() {
     id: n._id,
     serviceName: n.sourceServiceName,
     title: n.summary,
-    window: n.plannedFor ? new Date(n.plannedFor).toLocaleString() : 'TBD',
+    window: n.plannedFor ? formatShort(n.plannedFor) : 'TBD',
+    windowLong: n.plannedFor ? formatLong(n.plannedFor) : 'TBD',
     risk: getRiskLevel(n.impactedServices.length),
     impactedNames: n.impactedServices.map((s) => s.name),
     ownersToNotify: n.ownersToNotify,
-    createdAt: new Date(n.createdAt).toLocaleString(),
+    createdAt: formatShort(n.createdAt),
   });
 
   useEffect(() => {
@@ -616,11 +618,11 @@ export default function App() {
       const res = await axios.post(`${API_BASE}/notices`, {
         sourceServiceId: noticeServiceId,
         summary: noticeTitle.trim(),
-        plannedFor: noticeWindow || null,
+        plannedFor: noticeWindow ? new Date(noticeWindow).toISOString() : null,
       });
       setNotices((prev) => [toNotice(res.data), ...prev]);
       setNoticeTitle('');
-      setNoticeWindow('');
+      setNoticeWindow(nextHour());
       showToast('Change notice saved.');
     } catch (err) {
       handleAuthError(err, 'Failed to save notice.');
@@ -631,7 +633,7 @@ export default function App() {
     const text = [
       `[${notice.risk.label} RISK] Change Notice: ${notice.title}`,
       `Target Service: ${notice.serviceName}`,
-      `Window: ${notice.window}`,
+      `Window: ${notice.windowLong}`,
       `Blast Radius (${notice.impactedNames.length}): ${
         notice.impactedNames.length ? notice.impactedNames.join(', ') : 'None'
       }`,
@@ -983,8 +985,13 @@ export default function App() {
                 type="datetime-local"
                 aria-label="Planned for"
                 value={noticeWindow}
-                onChange={(e) => setNoticeWindow(e.target.value)}
+                onChange={(e) => setNoticeWindow(e.target.value || nextHour())}
               />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(plusOneHour(noticeWindow))}>+1 hour</button>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(tonight8())}>Tonight 8 PM</button>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(tomorrow9())}>Tomorrow 9 AM</button>
+              </div>
               <button
                 type="submit"
                 style={{
