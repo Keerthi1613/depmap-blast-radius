@@ -180,7 +180,7 @@ button:active:not(:disabled) { transform: scale(.98); }
 :root:not([data-theme='light']) .react-flow__minimap-svg { background: transparent; }
 :root:not([data-theme='light']) .react-flow__minimap-mask { fill: rgba(2, 6, 23, .55); }
 
-/* Light-mode-only button & legend colors (top + bottom) */
+/* Light-mode button & legend colors (top + bottom) */
 :root[data-theme='light'] .topbar.filters .select > button {
   background: #eef2ff;
   border-color: #c7d2fe;
@@ -272,5 +272,97 @@ button:active:not(:disabled) { transform: scale(.98); }
   background: #d1fae5;
   border-color: #059669;
   color: #065f46;
+  font-weight: 600;
+}
+
+/* Dark-mode button & legend colors (top + bottom) */
+:root[data-theme='dark'] .topbar.filters .select > button {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.42);
+  color: #e0e7ff;
+  font-weight: 500;
+}
+:root[data-theme='dark'] .topbar.filters .select > button:hover,
+:root[data-theme='dark'] .topbar.filters .select > button[aria-expanded='true'] {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: #a5b4fc;
+}
+
+:root[data-theme='dark'] .utils .icon-btn {
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.45);
+  color: #c7d2fe;
+}
+:root[data-theme='dark'] .utils .icon-btn:hover {
+  background: rgba(99, 102, 241, 0.3);
+  border-color: #a5b4fc;
+}
+:root[data-theme='dark'] .utils .signout-btn {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(251, 113, 133, 0.4);
+  color: #fecdd3;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .utils .signout-btn:hover {
+  background: rgba(244, 63, 94, 0.25);
+  border-color: #fda4af;
+}
+
+:root[data-theme='dark'] .topbar.actions .tool-btn--layout {
+  background: #6366f1;
+  border-color: #818cf8;
+  color: #ffffff;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .topbar.actions .tool-btn--layout:hover {
+  background: #4f46e5;
+}
+:root[data-theme='dark'] .topbar.actions .tool-btn--export {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .topbar.actions .tool-btn--export:hover {
+  background: rgba(16, 185, 129, 0.26);
+}
+:root[data-theme='dark'] .topbar.actions .tool-btn--import {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(196, 181, 253, 0.45);
+  color: #ddd6fe;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .topbar.actions .tool-btn--import:hover {
+  background: rgba(139, 92, 246, 0.28);
+}
+:root[data-theme='dark'] .tool-btn--amber {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .tool-btn--danger {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-weight: 600;
+}
+
+:root[data-theme='dark'] .legend button[aria-pressed='true']:first-child {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: #818cf8;
+  color: #e0e7ff;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .legend button[aria-pressed='true']:nth-child(2) {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: #fbbf24;
+  color: #fef3c7;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .legend button[aria-pressed='true']:nth-child(3) {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: #34d399;
+  color: #d1fae5;
   font-weight: 600;
 }
