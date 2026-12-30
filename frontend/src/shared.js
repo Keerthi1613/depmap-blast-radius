@@ -1,3 +1,4 @@
+
 export const tierColors = {
   Critical: 'var(--red)',
   High: 'var(--amber)',
@@ -55,3 +56,5 @@ export function localImpact(startId, services, deps) {
   }
   return impacted;
 }
+
+

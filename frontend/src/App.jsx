@@ -1,3 +1,7 @@
+import ConfirmDeleteModal from './ConfirmDeleteModal.jsx';
+import ImportDrawer from './ImportDrawer.jsx';
+import Select from './Select.jsx';
+
 import { formatShort, formatLong, nextHour, plusOneHour, tonight8, tomorrow9 } from './dates.js';
 import DepMapLogo from './DepMapLogo.jsx';
 import { useEffect, useState, useCallback, useMemo } from 'react';
@@ -112,6 +116,9 @@ function computeAutoLayout(services, deps) {
   return positions;
 }
 
+const kindOf = (name) =>
+  /db|redis|cache|mongo|postgres/i.test(name) ? 'database' : /worker|queue/i.test(name) ? 'worker' : /gateway|external/i.test(name) ? 'gateway' : 'service';
+
 export default function App() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -126,6 +133,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
   const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage' | 'notices'
 
   // Auth (RBAC) state
@@ -162,6 +170,16 @@ export default function App() {
   const [noticeWindow, setNoticeWindow] = useState(nextHour);
   const [notices, setNotices] = useState([]);
   const [copiedId, setCopiedId] = useState(null);
+
+  const [pending, setPending] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const submit = (handler) => async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    await handler(e);
+    setBusy(false);
+  };
 
   const showToast = (msg) => {
     setNoticeMsg(msg);
@@ -318,16 +336,14 @@ export default function App() {
         position: srv.position || { x: 150 + (idx % 3) * 240, y: 120 + Math.floor(idx / 3) * 160 },
         data: {
           label: (
-            <div style={{ textAlign: 'left' }}>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>{srv.name}</div>
-              <div style={{ fontSize: 11, color: 'var(--text)', marginTop: 2 }}>
-                {srv.tier} • {srv.owner || 'Unassigned'}
-              </div>
-              {isImpacted && !isSelected && (
-                <div style={{ fontSize: 10, color: 'var(--red)', marginTop: 4, fontWeight: 600 }}>
-                  IMPACTED
-                </div>
-              )}
+            <div className="node">
+              <span className={`kind kind-${kindOf(srv.name)}`}>{kindOf(srv.name)}</span>
+              <strong>{srv.name}</strong>
+              <small>{srv.tier} · {srv.owner || 'Unassigned'}</small>
+              <code>
+                {rawDeps.filter((d) => String(d.target?._id ?? d.target) === srv._id).length} in · {rawDeps.filter((d) => String(d.source?._id ?? d.source) === srv._id).length} out
+              </code>
+              {isImpacted && !isSelected && <em>IMPACTED</em>}
             </div>
           ),
         },
@@ -360,7 +376,9 @@ export default function App() {
         target: targetId,
         label: dep.type || '',
         hidden: hidden.includes(dep.type || 'sync'),
-        animated: false,
+        animated: isHighlighted,
+        labelBgPadding: [8, 4],
+        labelBgBorderRadius: 10,
         style: {
           stroke: isEdgeSelected ? 'var(--amber)' : isHighlighted ? 'var(--red)' : 'var(--muted)',
           strokeWidth: isEdgeSelected ? 3.5 : isHighlighted ? 2.5 : 1.5,
@@ -666,26 +684,23 @@ export default function App() {
   }
 
   return (
-    <div style={{ display: 'flex', width: '100%', height: '100%', position: 'relative' }}>
+    <div className={collapsed ? 'shell collapsed' : 'shell'}>
       {/* Main Graph Canvas */}
-      <div style={{ flex: 1, position: 'relative' }}>
+      <div
+        className="canvas"
+        onMouseMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
+          e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
+        }}
+      >
         {/* Top-Left Title + SPOF KPI */}
-        <div
-          style={{
-            position: 'absolute',
-            top: 14,
-            left: 14,
-            zIndex: 10,
-            background: 'var(--panel)',
-            border: '1px solid var(--line)',
-            borderRadius: 10,
-            padding: '10px 14px',
-            minWidth: 210,
-          }}
+        <div className="title-card"
         >
           <DepMapLogo />
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            {rawServices.length} services • {rawDeps.length} dependencies
+            {rawServices.length} services · {rawDeps.length} deps · max depth{' '}
+            {Math.max(0, ...rawServices.flatMap((x) => localImpact(x._id, rawServices, rawDeps).map((i) => i.path.length - 1)))}
           </div>
           {spofStats && spofStats.impact > 0 && (
             <div
@@ -702,7 +717,7 @@ export default function App() {
           )}
         </div>
 
-        <Toolbar {...{ handleAutoLayout, handleExportJSON, handleLogout, handleUndoLayout, hasFilter, isAdmin, ownerFilter, prevPositions, rawServices, resetFilters, searchQuery, setOwnerFilter, setSearchQuery, setTierFilter, tierFilter, uniqueOwners }} />
+        <Toolbar onImport={() => setImporting(true)} {...{ handleAutoLayout, handleExportJSON, handleLogout, handleUndoLayout, hasFilter, isAdmin, ownerFilter, prevPositions, rawServices, resetFilters, searchQuery, setOwnerFilter, setSearchQuery, setTierFilter, tierFilter, uniqueOwners }} />
         {/* Error Banner */}
         {error && (
           <div
@@ -743,8 +758,8 @@ export default function App() {
             {noticeMsg}
           </div>
         )}
-
         <ReactFlow
+          deleteKeyCode={null}
           nodesDraggable={isAdmin}
           nodesConnectable={isAdmin}
           nodes={nodes}
@@ -774,31 +789,14 @@ export default function App() {
         </div>
       </div>
 
+      <button className="drawer-toggle" aria-expanded={!collapsed} aria-label={collapsed ? 'Open inspector' : 'Close inspector'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '‹' : '›'}</button>
       {/* Right Sidebar */}
-      <div
-        style={{
-          width: 330,
-          background: 'var(--panel)',
-          borderLeft: '1px solid var(--line)',
-          padding: 16,
-          overflowY: 'auto',
-        }}
-      >
+      <div className="inspector">
         {/* Tabs */}
         <div style={{ display: 'flex', gap: 5, marginBottom: 16 }}>
           <button
             onClick={() => setSidebarTab('inspect')}
-            style={{
-              flex: 1,
-              padding: '7px 8px',
-              borderRadius: 6,
-              border: 'none',
-              background: sidebarTab === 'inspect' ? 'var(--strong)' : 'var(--bg)',
-              color: sidebarTab === 'inspect' ? 'var(--on-strong)' : 'var(--text)',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className={sidebarTab === 'inspect' ? 'tab on' : 'tab'}
           >
             Inspector
           </button>
@@ -810,45 +808,25 @@ export default function App() {
               }
               setSidebarTab('manage');
             }}
-            style={{
-              flex: 1,
-              padding: '7px 8px',
-              borderRadius: 6,
-              border: 'none',
-              background: sidebarTab === 'manage' ? 'var(--strong)' : 'var(--bg)',
-              color: sidebarTab === 'manage' ? 'var(--on-strong)' : 'var(--text)',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className={sidebarTab === 'manage' ? 'tab on' : 'tab'}
           >
             {isAdmin ? '+ Manage' : 'Manage'}
           </button>)}
 
           <button
             onClick={() => setSidebarTab('notices')}
-            style={{
-              flex: 1,
-              padding: '7px 8px',
-              borderRadius: 6,
-              border: 'none',
-              background: sidebarTab === 'notices' ? 'var(--strong)' : 'var(--bg)',
-              color: sidebarTab === 'notices' ? 'var(--on-strong)' : 'var(--text)',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className={sidebarTab === 'notices' ? 'tab on' : 'tab'}
           >
             Notices
           </button>
         </div>
 
-        <InspectorPanel {...{ blastIds, clearSelection, getServiceName, handleDeleteDependency, handleDeleteService, impact, isAdmin, rawServices, selectedEdge, selectedService, setEditing, sidebarTab }} />
+        <InspectorPanel {...{ blastIds, clearSelection, getServiceName, handleDeleteDependency, handleDeleteService, impact, isAdmin, rawServices, selectedEdge, selectedService, setEditing, sidebarTab }} handleDeleteService={(id) => setPending({ kind: 'service', id })} handleDeleteDependency={(id) => setPending({ kind: 'edge', id })} />
         {/* TAB 2: MANAGE GRAPH (ADMIN) */}
         {sidebarTab === 'manage' && isAdmin && (
           <div style={{ display: 'grid', gap: 18 }}>
-            <form onSubmit={handleAddService} style={{ display: 'grid', gap: 8 }}>
-              <h3 style={{ fontSize: 14 }}>Add Service</h3>
+            <form onSubmit={submit(handleAddService)}><fieldset disabled={busy} style={{ display: "contents" }}>
+              <h3>Add Service</h3>
               <input
                 style={inputStyle}
                 placeholder="Service name (e.g. Cart API)"
@@ -863,94 +841,31 @@ export default function App() {
                 onChange={(e) => setNewOwner(e.target.value)}
               />
               <div style={{ display: 'flex', gap: 6 }}>
-                <select
-                  style={inputStyle}
-                  value={newEnv}
-                  onChange={(e) => setNewEnv(e.target.value)}
-                >
-                  <option value="Prod">Prod</option>
-                  <option value="Staging">Staging</option>
-                  <option value="Dev">Dev</option>
-                </select>
-                <select
-                  style={inputStyle}
-                  value={newTier}
-                  onChange={(e) => setNewTier(e.target.value)}
-                >
-                  <option value="Critical">Critical</option>
-                  <option value="High">High</option>
-                  <option value="Standard">Standard</option>
-                  <option value="Low">Low</option>
-                </select>
+                <Select label="newEnv" value={newEnv} onChange={setNewEnv} options={['Prod', 'Staging', 'Dev']} />
+                <Select label="newTier" value={newTier} onChange={setNewTier} options={['Critical', 'High', 'Standard', 'Low']} />
               </div>
               <button
-                type="submit"
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 6,
-                  border: 'none',
-                  background: 'var(--strong)',
-                  color: 'var(--on-strong)',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                type="submit" className="primary"
               >
                 + Add Service
               </button>
-            </form>
+            </fieldset></form>
 
-            <form onSubmit={handleAddDependency} style={{ display: 'grid', gap: 8 }}>
-              <h3 style={{ fontSize: 14 }}>Add Dependency (Cycle-Safe)</h3>
-              <select
-                style={inputStyle}
-                value={depSource}
-                onChange={(e) => setDepSource(e.target.value)}
-                required
-              >
-                <option value="">Source service...</option>
-                {rawServices.map((s) => (
-                  <option key={s._id} value={s._id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                style={inputStyle}
-                value={depTarget}
-                onChange={(e) => setDepTarget(e.target.value)}
-                required
-              >
-                <option value="">Target (downstream) service...</option>
-                {rawServices.map((s) => (
-                  <option key={s._id} value={s._id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                style={inputStyle}
-                value={depType}
-                onChange={(e) => setDepType(e.target.value)}
-              >
-                <option value="sync">sync</option>
-                <option value="async">async</option>
-                <option value="db">db</option>
-              </select>
+            <form onSubmit={submit(handleAddDependency)}><fieldset disabled={busy} style={{ display: "contents" }}>
+              <h3>Add Dependency (Cycle-Safe)</h3>
+              <Select label="depSource" value={depSource} onChange={setDepSource} options={rawServices.map((s) => ({ value: s._id, label: s.name, group: s.tier }))} />
+              <Select label="depTarget" value={depTarget} onChange={setDepTarget} options={rawServices.map((s) => ({ value: s._id, label: s.name, group: s.tier }))} />
+              <Select label="depType" value={depType} onChange={setDepType} options={['sync', 'async', 'db']} />
               <button
-                type="submit"
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 6,
-                  border: 'none',
-                  background: 'var(--strong)',
-                  color: 'var(--on-strong)',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                type="submit" className="primary"
               >
                 + Connect Services
               </button>
-            </form>
+            {depSource && depSource === depTarget && <p className="form-error">Choose two different services.</p>}
+              {rawDeps.some((d) => String(d.source?._id ?? d.source) === depSource && String(d.target?._id ?? d.target) === depTarget) && (
+                <p className="form-error">These services are already connected.</p>
+              )}
+            </fieldset></form>
           </div>
         )}
 
@@ -958,21 +873,9 @@ export default function App() {
         {sidebarTab === 'notices' && (
           <div style={{ display: 'grid', gap: 16 }}>
             {isAdmin && (
-            <form onSubmit={handleCreateNotice} style={{ display: 'grid', gap: 8 }}>
-              <h3 style={{ fontSize: 14 }}>Generate Change Notice</h3>
-              <select
-                style={inputStyle}
-                value={noticeServiceId}
-                onChange={(e) => setNoticeServiceId(e.target.value)}
-                required
-              >
-                <option value="">Select target service...</option>
-                {rawServices.map((s) => (
-                  <option key={s._id} value={s._id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+            <form onSubmit={submit(handleCreateNotice)}><fieldset disabled={busy} style={{ display: "contents" }}>
+              <h3>Generate Change Notice</h3>
+              <Select label="noticeServiceId" value={noticeServiceId} onChange={setNoticeServiceId} options={rawServices.map((s) => ({ value: s._id, label: s.name, group: s.tier }))} />
               <input
                 style={inputStyle}
                 placeholder="Planned change (e.g. Schema v2 migration)"
@@ -993,20 +896,11 @@ export default function App() {
                 <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(tomorrow9())}>Tomorrow 9 AM</button>
               </div>
               <button
-                type="submit"
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 6,
-                  border: 'none',
-                  background: 'var(--amber)',
-                  color: 'var(--bg)',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
+                type="submit" className="primary"
               >
                 Generate Alert
               </button>
-            </form>
+            </fieldset></form>
             )}
 
             {notices.length > 0 && (
@@ -1085,6 +979,26 @@ export default function App() {
           }}
         />
       )}
+      {importing && (
+        <ImportDrawer api={API_BASE} services={rawServices} onClose={() => setImporting(false)}
+          onDone={async (msg) => { showToast(msg); await fetchGraph(); }} />
+      )}
+      {pending && (() => {
+        const isService = pending.kind === 'service';
+        const edge = rawDeps.find((d) => d._id === pending.id);
+        const linked = rawDeps.filter((d) => [d.source, d.target].some((r) => String(r?._id ?? r) === pending.id)).length;
+        const name = isService
+          ? rawServices.find((x) => x._id === pending.id)?.name
+          : `${getServiceName(edge?.source)} → ${getServiceName(edge?.target)}`;
+        const detail = isService
+          ? `Removes ${linked} connected dependencies. ${localImpact(pending.id, rawServices, rawDeps).length} downstream services are in its blast radius.`
+          : 'Removes this dependency edge.';
+        return (
+          <ConfirmDeleteModal name={name} detail={detail} onClose={() => setPending(null)}
+            onConfirm={() => (isService ? handleDeleteService : handleDeleteDependency)(pending.id)} />
+        );
+      })()}
     </div>
   );
 }
+
