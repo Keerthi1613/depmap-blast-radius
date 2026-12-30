@@ -1,3 +1,4 @@
+
 export default function DepMapLogo({ size = 'sm' }) {
   const hero = size === 'lg';
   const px = hero ? 64 : 24;
@@ -20,3 +21,5 @@ export default function DepMapLogo({ size = 'sm' }) {
     </div>
   );
 }
+
+

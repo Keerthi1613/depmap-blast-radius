@@ -1,0 +1,2024 @@
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\App.css =====
+
+.counter {
+  font-size: 16px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 2px solid transparent;
+  transition: border-color 0.3s;
+  margin-bottom: 24px;
+
+  &:hover {
+    border-color: var(--accent-border);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.hero {
+  position: relative;
+
+  .base,
+  .framework,
+  .vite {
+    inset-inline: 0;
+    margin: 0 auto;
+  }
+
+  .base {
+    width: 170px;
+    position: relative;
+    z-index: 0;
+  }
+
+  .framework,
+  .vite {
+    position: absolute;
+  }
+
+  .framework {
+    z-index: 1;
+    top: 34px;
+    height: 28px;
+    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)
+      scale(1.4);
+  }
+
+  .vite {
+    z-index: 0;
+    top: 107px;
+    height: 26px;
+    width: auto;
+    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)
+      scale(0.8);
+  }
+}
+
+#center {
+  display: flex;
+  flex-direction: column;
+  gap: 25px;
+  place-content: center;
+  place-items: center;
+  flex-grow: 1;
+
+  @media (max-width: 1024px) {
+    padding: 32px 20px 24px;
+    gap: 18px;
+  }
+}
+
+#next-steps {
+  display: flex;
+  border-top: 1px solid var(--border);
+  text-align: left;
+
+  & > div {
+    flex: 1 1 0;
+    padding: 32px;
+    @media (max-width: 1024px) {
+      padding: 24px 20px;
+    }
+  }
+
+  .icon {
+    margin-bottom: 16px;
+    width: 22px;
+    height: 22px;
+  }
+
+  @media (max-width: 1024px) {
+    flex-direction: column;
+    text-align: center;
+  }
+}
+
+#docs {
+  border-right: 1px solid var(--border);
+
+  @media (max-width: 1024px) {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+#next-steps ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  gap: 8px;
+  margin: 32px 0 0;
+
+  .logo {
+    height: 18px;
+  }
+
+  a {
+    color: var(--text-h);
+    font-size: 16px;
+    border-radius: 6px;
+    background: var(--social-bg);
+    display: flex;
+    padding: 6px 12px;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none;
+    transition: box-shadow 0.3s;
+
+    &:hover {
+      box-shadow: var(--shadow);
+    }
+    .button-icon {
+      height: 18px;
+      width: 18px;
+    }
+  }
+
+  @media (max-width: 1024px) {
+    margin-top: 20px;
+    flex-wrap: wrap;
+    justify-content: center;
+
+    li {
+      flex: 1 1 calc(50% - 8px);
+    }
+
+    a {
+      width: 100%;
+      justify-content: center;
+      box-sizing: border-box;
+    }
+  }
+}
+
+#spacer {
+  height: 88px;
+  border-top: 1px solid var(--border);
+  @media (max-width: 1024px) {
+    height: 48px;
+  }
+}
+
+.ticks {
+  position: relative;
+  width: 100%;
+
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    top: -4.5px;
+    border: 5px solid transparent;
+  }
+
+  &::before {
+    left: 0;
+    border-left-color: var(--border);
+  }
+  &::after {
+    right: 0;
+    border-right-color: var(--border);
+  }
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\App.jsx =====
+
+import { formatShort, formatLong, nextHour, plusOneHour, tonight8, tomorrow9 } from './dates.js';
+import DepMapLogo from './DepMapLogo.jsx';
+import { useEffect, useState, useCallback, useMemo } from 'react';
+import ReactFlow, {
+  Background,
+  Controls,
+  MiniMap,
+  useNodesState,
+  useEdgesState,
+  MarkerType,
+} from 'reactflow';
+import 'reactflow/dist/style.css';
+import axios from 'axios';
+
+import { tierColors, inputStyle, getRiskLevel , localImpact, toolBtnStyle } from './shared.js';
+import Toolbar from './Toolbar.jsx';
+import InspectorPanel from './InspectorPanel.jsx';
+import ServiceModal from './ServiceModal.jsx';
+
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+// Pure helper: BFS downstream blast radius from a service id
+function computeBlastRadius(startId, deps) {
+  const visited = new Set();
+  const queue = [startId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    for (const dep of deps) {
+      const s = typeof dep.source === 'object' ? dep.source._id : dep.source;
+      const t = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      if (s === curr && !visited.has(t) && t !== startId) {
+        visited.add(t);
+        queue.push(t);
+      }
+    }
+  }
+  return visited;
+}
+
+// Pure helper: DFS check if adding source -> target creates a cycle
+function wouldCreateCycle(sourceId, targetId, deps) {
+  if (sourceId === targetId) return true;
+  const visited = new Set();
+  const stack = [targetId];
+  while (stack.length > 0) {
+    const curr = stack.pop();
+    if (curr === sourceId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const dep of deps) {
+      const s = typeof dep.source === 'object' ? dep.source._id : dep.source;
+      const t = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      if (s === curr && !visited.has(t)) stack.push(t);
+    }
+  }
+  return false;
+}
+
+// Pure helper: arrange nodes into left-to-right columns by dependency depth
+function computeAutoLayout(services, deps) {
+  const inDegree = new Map();
+  const adj = new Map();
+  for (const s of services) {
+    inDegree.set(s._id, 0);
+    adj.set(s._id, []);
+  }
+  for (const d of deps) {
+    const src = typeof d.source === 'object' ? d.source._id : d.source;
+    const tgt = typeof d.target === 'object' ? d.target._id : d.target;
+    if (adj.has(src) && inDegree.has(tgt)) {
+      adj.get(src).push(tgt);
+      inDegree.set(tgt, inDegree.get(tgt) + 1);
+    }
+  }
+
+  const level = new Map();
+  const queue = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) {
+      level.set(id, 0);
+      queue.push(id);
+    }
+  }
+  while (queue.length > 0) {
+    const u = queue.shift();
+    for (const v of adj.get(u) || []) {
+      const nextLvl = (level.get(u) ?? 0) + 1;
+      if (!level.has(v) || nextLvl > level.get(v)) {
+        level.set(v, nextLvl);
+      }
+      inDegree.set(v, inDegree.get(v) - 1);
+      if (inDegree.get(v) === 0) queue.push(v);
+    }
+  }
+
+  const columns = new Map();
+  for (const s of services) {
+    const col = level.get(s._id) ?? 0;
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(s._id);
+  }
+
+  const positions = new Map();
+  for (const [col, ids] of columns.entries()) {
+    ids.forEach((id, rowIdx) => {
+      positions.set(id, {
+        x: 120 + col * 260,
+        y: 120 + rowIdx * 130,
+      });
+    });
+  }
+  return positions;
+}
+
+export default function App() {
+  const [nodes, setNodes, onNodesChange] = useNodesState([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const [rawServices, setRawServices] = useState([]);
+  const [rawDeps, setRawDeps] = useState([]);
+  const [selectedService, setSelectedService] = useState(null);
+  const [selectedEdge, setSelectedEdge] = useState(null);
+  const [hidden, setHidden] = useState([]);
+  const [impact, setImpact] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [blastIds, setBlastIds] = useState(new Set());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [noticeMsg, setNoticeMsg] = useState('');
+  const [sidebarTab, setSidebarTab] = useState('inspect'); // 'inspect' | 'manage' | 'notices'
+
+  // Auth (RBAC) state
+  const [token, setToken] = useState(() => localStorage.getItem('depmap_token') || '');
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginReason, setLoginReason] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const isAdmin = localStorage.getItem('depmap_role') === 'admin' && Boolean(token);
+
+  // Search, Filter & Undo Layout state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [tierFilter, setTierFilter] = useState('All');
+  const [ownerFilter, setOwnerFilter] = useState('All');
+  const [prevPositions, setPrevPositions] = useState(null);
+
+  // Add Service form state
+  const [newName, setNewName] = useState('');
+  const [newOwner, setNewOwner] = useState('');
+  const [newEnv, setNewEnv] = useState('Prod');
+  const [newTier, setNewTier] = useState('Standard');
+
+  // Add Dependency form state
+  const [depSource, setDepSource] = useState('');
+  const [depTarget, setDepTarget] = useState('');
+  const [depType, setDepType] = useState('sync');
+
+  // Change Notices state
+  const [noticeServiceId, setNoticeServiceId] = useState('');
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeWindow, setNoticeWindow] = useState(nextHour);
+  const [notices, setNotices] = useState([]);
+  const [copiedId, setCopiedId] = useState(null);
+
+  const showToast = (msg) => {
+    setNoticeMsg(msg);
+    setTimeout(() => setNoticeMsg(''), 3000);
+  };
+
+  // Auth header helper for protected API calls
+  const authHeaders = useCallback(
+    () => (token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    [token]
+  );
+
+  // Prompt Admin Login modal with a friendly reason message
+  const requireAdminAction = (reason) => {
+    if (isAdmin) return true;
+    setLoginReason(reason);
+    setLoginError('');
+    setShowLoginModal(true);
+    return false;
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError('');
+    try {
+      const res = await axios.post(`${API_BASE}/auth/login`, {
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      const jwt = res.data.token;
+      localStorage.setItem('depmap_token', jwt);
+      localStorage.setItem('depmap_role', 'admin');
+      setToken(jwt);
+      setShowLoginModal(false);
+      setLoginPassword('');
+      setLoginReason('');
+      showToast('Logged in as Admin! Edit controls unlocked.');
+    } catch (err) {
+      setLoginError(err.response?.data?.message || 'Invalid email or password.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.clear();
+    window.location.reload();
+    setToken('');
+    if (sidebarTab === 'manage') setSidebarTab('inspect');
+    showToast('Switched to Viewer (Read-Only) mode.');
+  };
+
+  // Handle expired/invalid token responses automatically
+  const handleAuthError = (err, fallbackMsg) => {
+    if (err.response?.status === 403) {
+      showToast('403: your role cannot make this change.');
+      return;
+    }
+    if (err.response?.status === 401) {
+      localStorage.removeItem('depmap_token');
+      setToken('');
+      setLoginReason('Your Admin session expired. Please log in again to continue.');
+      setShowLoginModal(true);
+      return;
+    }
+    setError(err.response?.data?.message || fallbackMsg);
+  };
+
+  const fetchGraph = useCallback(async () => {
+    try {
+      const [srvRes, depRes] = await Promise.all([
+        axios.get(`${API_BASE}/services`),
+        axios.get(`${API_BASE}/dependencies`),
+      ]);
+      setRawServices(srvRes.data || []);
+      setRawDeps(depRes.data || []);
+      setError('');
+    } catch (err) {
+      console.error(err);
+      setError('Could not load data from http://localhost:5000/api. Is the backend running?');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchGraph();
+  }, [fetchGraph]);
+
+  // Unique owners for dropdown filter (auto-updates when services change)
+  const uniqueOwners = useMemo(
+    () => [...new Set(rawServices.map((s) => s.owner).filter(Boolean))].sort(),
+    [rawServices]
+  );
+
+  // Compute Single Point of Failure (SPOF)
+  const spofStats = useMemo(() => {
+    if (rawServices.length === 0) return null;
+    let worst = null;
+    let maxImpact = -1;
+    for (const srv of rawServices) {
+      const impact = computeBlastRadius(srv._id, rawDeps).size;
+      if (impact > maxImpact) {
+        maxImpact = impact;
+        worst = srv;
+      }
+    }
+    return worst ? { service: worst, impact: maxImpact } : null;
+  }, [rawServices, rawDeps]);
+
+  const hasFilter =
+    searchQuery.trim() !== '' || tierFilter !== 'All' || ownerFilter !== 'All';
+
+  const matchingIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return new Set(
+      rawServices
+        .filter((s) => {
+          const matchesTier = tierFilter === 'All' || s.tier === tierFilter;
+          const matchesOwner = ownerFilter === 'All' || s.owner === ownerFilter;
+          const matchesQuery =
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            (s.owner || '').toLowerCase().includes(q);
+          return matchesTier && matchesOwner && matchesQuery;
+        })
+        .map((s) => s._id)
+    );
+  }, [rawServices, searchQuery, tierFilter, ownerFilter]);
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setTierFilter('All');
+    setOwnerFilter('All');
+  };
+
+  // Build React Flow nodes & edges
+  useEffect(() => {
+    const flowNodes = rawServices.map((srv, idx) => {
+      const isSelected = selectedService?._id === srv._id;
+      const isImpacted = blastIds.has(srv._id);
+      const isMatch = matchingIds.has(srv._id);
+      const dimmed = !isSelected && !isImpacted && (selectedService ? true : hasFilter && !isMatch);
+
+      const borderColor = isSelected
+        ? 'var(--amber)'
+        : isImpacted
+        ? 'var(--red)'
+        : tierColors[srv.tier] || 'var(--muted)';
+
+      return {
+        id: srv._id,
+        position: srv.position || { x: 150 + (idx % 3) * 240, y: 120 + Math.floor(idx / 3) * 160 },
+        data: {
+          label: (
+            <div style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{srv.name}</div>
+              <div style={{ fontSize: 11, color: 'var(--text)', marginTop: 2 }}>
+                {srv.tier} • {srv.owner || 'Unassigned'}
+              </div>
+              {isImpacted && !isSelected && (
+                <div style={{ fontSize: 10, color: 'var(--red)', marginTop: 4, fontWeight: 600 }}>
+                  IMPACTED
+                </div>
+              )}
+            </div>
+          ),
+        },
+        style: {
+          background: isSelected ? 'var(--panel)' : isImpacted ? 'var(--panel)' : 'var(--panel)',
+          color: 'var(--text)',
+          border: `1px solid ${isSelected || isImpacted ? borderColor : 'var(--line)'}`,
+          borderLeft: `3px solid ${tierColors[srv.tier] || 'var(--muted)'}`,
+          borderRadius: 10,
+          padding: 10,
+          minWidth: 165,
+          opacity: dimmed ? 0.25 : 1,
+          transition: 'opacity 0.2s ease',
+                  },
+      };
+    });
+
+    const flowEdges = rawDeps.map((dep) => {
+      const sourceId = typeof dep.source === 'object' ? dep.source._id : dep.source;
+      const targetId = typeof dep.target === 'object' ? dep.target._id : dep.target;
+      const isEdgeSelected = selectedEdge?._id === dep._id;
+      const inFocus = (id) => id === selectedService?._id || blastIds.has(id);
+      const isHighlighted =
+        isEdgeSelected ||
+        Boolean(selectedService && inFocus(sourceId) && inFocus(targetId));
+
+      return {
+        id: dep._id,
+        source: sourceId,
+        target: targetId,
+        label: dep.type || '',
+        hidden: hidden.includes(dep.type || 'sync'),
+        animated: false,
+        style: {
+          stroke: isEdgeSelected ? 'var(--amber)' : isHighlighted ? 'var(--red)' : 'var(--muted)',
+          strokeWidth: isEdgeSelected ? 3.5 : isHighlighted ? 2.5 : 1.5,
+          strokeDasharray: dep.type === 'async' ? '6 4' : undefined,
+          opacity: selectedService && !isHighlighted ? 0.15 : dep.type === 'db' && !isHighlighted ? 0.5 : 1,
+          cursor: 'pointer',
+        },
+        labelStyle: { fill: 'var(--text)', fontSize: 10 },
+        labelBgStyle: { fill: 'var(--bg)' },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isEdgeSelected ? 'var(--amber)' : isHighlighted ? 'var(--red)' : 'var(--muted)',
+        },
+      };
+    });
+
+    setNodes(flowNodes);
+    setEdges(flowEdges);
+  }, [
+    hidden,
+    rawServices,
+    rawDeps,
+    selectedService,
+    selectedEdge,
+    blastIds,
+    matchingIds,
+    hasFilter,
+    setNodes,
+    setEdges,
+  ]);
+
+  const handleNodeClick = useCallback(
+    async (_, node) => {
+      const srv = rawServices.find((s) => s._id === node.id);
+      if (!srv) return;
+      setSelectedEdge(null);
+      setSelectedService(srv);
+      setSidebarTab('inspect');
+      setImpact(null);
+
+      try {
+        const res = await axios.get(`${API_BASE}/services/${srv._id}/blast-radius`);
+        const affected = res.data?.affectedServices || res.data?.blastRadius || res.data || [];
+        const ids = new Set(
+          affected.map((item) => (typeof item === 'string' ? item : item._id || item.id))
+        );
+        ids.delete(srv._id);
+        const fromApi = res.data.impactedServices;
+        setImpact({
+          id: srv._id,
+          list: fromApi ?? localImpact(srv._id, rawServices, rawDeps),
+          local: !fromApi,
+        });
+        setBlastIds(ids);
+      } catch (err) {
+        handleAuthError(err, 'Could not load impact paths.');
+        setBlastIds(computeBlastRadius(srv._id, rawDeps));
+      }
+    },
+    [rawServices, rawDeps]
+  );
+
+  const handleEdgeClick = useCallback(
+    (_, edge) => {
+      const dep = rawDeps.find((d) => d._id === edge.id);
+      if (!dep) return;
+      setSelectedService(null);
+      setBlastIds(new Set());
+      setSelectedEdge(dep);
+      setSidebarTab('inspect');
+    },
+    [rawDeps]
+  );
+
+  const handleNodeDragStop = useCallback(
+    async (_, node) => {
+      const newPos = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
+      setRawServices((prev) =>
+        prev.map((s) => (s._id === node.id ? { ...s, position: newPos } : s))
+      );
+      if (!isAdmin) return; // Viewers can rearrange locally, only Admins persist to DB
+      try {
+        await axios.patch(`${API_BASE}/services/${node.id}`, { position: newPos }, authHeaders());
+      } catch (err) {
+        handleAuthError(err, 'Could not save node position.');
+      }
+    },
+    [isAdmin, authHeaders]
+  );
+
+  const handleAutoLayout = async () => {
+    const backup = new Map(rawServices.map((s) => [s._id, s.position]));
+    setPrevPositions(backup);
+
+    const positions = computeAutoLayout(rawServices, rawDeps);
+    setRawServices((prev) =>
+      prev.map((s) => ({ ...s, position: positions.get(s._id) || s.position }))
+    );
+
+    if (!isAdmin) {
+      showToast('Auto-layout preview applied (Admin login required to save).');
+      return;
+    }
+
+    showToast('Auto-layout applied! Click Undo Layout to revert.');
+    await Promise.allSettled(
+      rawServices.map((s) => {
+        const pos = positions.get(s._id);
+        if (!pos) return Promise.resolve();
+        return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }, authHeaders());
+      })
+    );
+  };
+
+  const handleUndoLayout = async () => {
+    if (!prevPositions) return;
+    setRawServices((prev) =>
+      prev.map((s) => ({ ...s, position: prevPositions.get(s._id) || s.position }))
+    );
+    if (isAdmin) {
+      await Promise.allSettled(
+        rawServices.map((s) => {
+          const pos = prevPositions.get(s._id);
+          if (!pos) return Promise.resolve();
+          return axios.patch(`${API_BASE}/services/${s._id}`, { position: pos }, authHeaders());
+        })
+      );
+    }
+    setPrevPositions(null);
+    showToast('Previous layout restored!');
+  };
+
+  const handleExportJSON = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      services: rawServices,
+      dependencies: rawDeps,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `depmap-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Snapshot exported as JSON.');
+  };
+
+  const handleAddService = async (e) => {
+    e.preventDefault();
+    if (!requireAdminAction('Admin login required to add a new service.')) return;
+    if (!newName.trim()) return;
+    try {
+      await axios.post(
+        `${API_BASE}/services`,
+        {
+          name: newName.trim(),
+          owner: newOwner.trim() || 'Unassigned',
+          environment: newEnv,
+          tier: newTier,
+          position: {
+            x: 220 + Math.round(Math.random() * 240),
+            y: 150 + Math.round(Math.random() * 160),
+          },
+        },
+        authHeaders()
+      );
+      setNewName('');
+      setNewOwner('');
+      setNewTier('Standard');
+      setError('');
+      showToast('Service added.');
+      await fetchGraph();
+    } catch (err) {
+      handleAuthError(err, 'Failed to add service.');
+    }
+  };
+
+  const handleDeleteService = async (id) => {
+    if (!requireAdminAction('Admin login required to delete a service.')) return;
+    try {
+      await axios.delete(`${API_BASE}/services/${id}`, authHeaders());
+      setSelectedService(null);
+      setBlastIds(new Set());
+      showToast('Service deleted.');
+      await fetchGraph();
+    } catch (err) {
+      handleAuthError(err, 'Failed to delete service.');
+    }
+  };
+
+  const handleAddDependency = async (e) => {
+    e.preventDefault();
+    if (!requireAdminAction('Admin login required to add a dependency.')) return;
+    if (!depSource || !depTarget) return;
+    if (wouldCreateCycle(depSource, depTarget, rawDeps)) {
+      setError('Blocked: adding this dependency would create a circular dependency loop (cycle).');
+      return;
+    }
+    try {
+      await axios.post(
+        `${API_BASE}/dependencies`,
+        {
+          source: depSource,
+          target: depTarget,
+          type: depType,
+        },
+        authHeaders()
+      );
+      setDepSource('');
+      setDepTarget('');
+      setError('');
+      showToast('Dependency connected.');
+      await fetchGraph();
+    } catch (err) {
+      handleAuthError(err, 'Failed to add dependency.');
+    }
+  };
+
+  const handleDeleteDependency = async (id) => {
+    if (!requireAdminAction('Admin login required to delete a dependency.')) return;
+    try {
+      await axios.delete(`${API_BASE}/dependencies/${id}`, authHeaders());
+      setSelectedEdge(null);
+      showToast('Dependency deleted.');
+      await fetchGraph();
+    } catch (err) {
+      handleAuthError(err, 'Failed to delete dependency.');
+    }
+  };
+
+  const toNotice = (n) => ({
+    id: n._id,
+    serviceName: n.sourceServiceName,
+    title: n.summary,
+    window: n.plannedFor ? formatShort(n.plannedFor) : 'TBD',
+    windowLong: n.plannedFor ? formatLong(n.plannedFor) : 'TBD',
+    risk: getRiskLevel(n.impactedServices.length),
+    impactedNames: n.impactedServices.map((s) => s.name),
+    ownersToNotify: n.ownersToNotify,
+    createdAt: formatShort(n.createdAt),
+  });
+
+  useEffect(() => {
+    axios
+      .get(`${API_BASE}/notices`)
+      .then((res) => setNotices(res.data.map(toNotice)))
+      .catch(() => setError('Could not load change notices.'));
+  }, []);
+
+  const handleCreateNotice = async (e) => {
+    e.preventDefault();
+    if (!noticeServiceId || !noticeTitle.trim()) return;
+    try {
+      const res = await axios.post(`${API_BASE}/notices`, {
+        sourceServiceId: noticeServiceId,
+        summary: noticeTitle.trim(),
+        plannedFor: noticeWindow ? new Date(noticeWindow).toISOString() : null,
+      });
+      setNotices((prev) => [toNotice(res.data), ...prev]);
+      setNoticeTitle('');
+      setNoticeWindow(nextHour());
+      showToast('Change notice saved.');
+    } catch (err) {
+      handleAuthError(err, 'Failed to save notice.');
+    }
+  };
+
+  const copyAlertText = (notice) => {
+    const text = [
+      `[${notice.risk.label} RISK] Change Notice: ${notice.title}`,
+      `Target Service: ${notice.serviceName}`,
+      `Window: ${notice.windowLong}`,
+      `Blast Radius (${notice.impactedNames.length}): ${
+        notice.impactedNames.length ? notice.impactedNames.join(', ') : 'None'
+      }`,
+      `Owners to Notify: ${
+        notice.ownersToNotify.length ? notice.ownersToNotify.join(', ') : 'None'
+      }`,
+    ].join('\n');
+    navigator.clipboard.writeText(text);
+    setCopiedId(notice.id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const clearSelection = () => {
+    setSelectedService(null);
+    setSelectedEdge(null);
+    setBlastIds(new Set());
+  };
+
+  const getServiceName = (ref) => {
+    const id = typeof ref === 'object' ? ref._id : ref;
+    return rawServices.find((s) => s._id === id)?.name || id;
+  };
+
+  if (loading) {
+    return (
+      <div style={{ display: 'grid', placeItems: 'center', height: '100%' }}>
+        Loading DepMap...
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', width: '100%', height: '100%', position: 'relative' }}>
+      {/* Main Graph Canvas */}
+      <div style={{ flex: 1, position: 'relative' }}>
+        {/* Top-Left Title + SPOF KPI */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 14,
+            left: 14,
+            zIndex: 10,
+            background: 'var(--panel)',
+            border: '1px solid var(--line)',
+            borderRadius: 10,
+            padding: '10px 14px',
+            minWidth: 210,
+          }}
+        >
+          <DepMapLogo />
+          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+            {rawServices.length} services • {rawDeps.length} dependencies
+          </div>
+          {spofStats && spofStats.impact > 0 && (
+            <div
+              style={{
+                marginTop: 8,
+                paddingTop: 8,
+                borderTop: '1px solid var(--line)',
+                fontSize: 11,
+                color: 'var(--red)',
+              }}
+            >
+              <strong>Highest-impact service:</strong> {spofStats.service.name} ({spofStats.impact} downstream)
+            </div>
+          )}
+        </div>
+
+        <Toolbar {...{ handleAutoLayout, handleExportJSON, handleLogout, handleUndoLayout, hasFilter, isAdmin, ownerFilter, prevPositions, rawServices, resetFilters, searchQuery, setOwnerFilter, setSearchQuery, setTierFilter, tierFilter, uniqueOwners }} />
+        {/* Error Banner */}
+        {error && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 104,
+              left: 14,
+              zIndex: 10,
+              background: 'var(--red)',
+              color: 'var(--red)',
+              padding: '8px 12px',
+              borderRadius: 8,
+              fontSize: 12,
+              maxWidth: 340,
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {noticeMsg && (
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 18,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 10,
+              background: 'var(--strong)',
+              color: 'var(--on-strong)',
+              padding: '8px 16px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {noticeMsg}
+          </div>
+        )}
+
+        <ReactFlow
+          nodesDraggable={isAdmin}
+          nodesConnectable={isAdmin}
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeClick={handleNodeClick}
+          onEdgeClick={handleEdgeClick}
+          onNodeDragStop={handleNodeDragStop}
+          fitView
+        >
+          <Background color="var(--grid)" gap={20} />
+          <Controls />
+          <MiniMap nodeColor="var(--muted)" style={{ background: 'var(--panel)' }} />
+        </ReactFlow>
+        <div className="legend">
+          {[['sync', 'solid'], ['async', 'dashed'], ['db', 'muted']].map(([type, look]) => (
+            <button
+              key={type}
+              aria-pressed={!hidden.includes(type)}
+              onClick={() => setHidden((h) => (h.includes(type) ? h.filter((t) => t !== type) : [...h, type]))}
+            >
+              {type} · {look}
+            </button>
+          ))}
+          <span>Arrow: a change flows this way</span>
+        </div>
+      </div>
+
+      {/* Right Sidebar */}
+      <div
+        style={{
+          width: 330,
+          background: 'var(--panel)',
+          borderLeft: '1px solid var(--line)',
+          padding: 16,
+          overflowY: 'auto',
+        }}
+      >
+        {/* Tabs */}
+        <div style={{ display: 'flex', gap: 5, marginBottom: 16 }}>
+          <button
+            onClick={() => setSidebarTab('inspect')}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'inspect' ? 'var(--strong)' : 'var(--bg)',
+              color: sidebarTab === 'inspect' ? 'var(--on-strong)' : 'var(--text)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Inspector
+          </button>
+
+          {isAdmin && (<button
+            onClick={() => {
+              if (!requireAdminAction('Admin login required to manage services and dependencies.')) {
+                return;
+              }
+              setSidebarTab('manage');
+            }}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'manage' ? 'var(--strong)' : 'var(--bg)',
+              color: sidebarTab === 'manage' ? 'var(--on-strong)' : 'var(--text)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {isAdmin ? '+ Manage' : 'Manage'}
+          </button>)}
+
+          <button
+            onClick={() => setSidebarTab('notices')}
+            style={{
+              flex: 1,
+              padding: '7px 8px',
+              borderRadius: 6,
+              border: 'none',
+              background: sidebarTab === 'notices' ? 'var(--strong)' : 'var(--bg)',
+              color: sidebarTab === 'notices' ? 'var(--on-strong)' : 'var(--text)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Notices
+          </button>
+        </div>
+
+        <InspectorPanel {...{ blastIds, clearSelection, getServiceName, handleDeleteDependency, handleDeleteService, impact, isAdmin, rawServices, selectedEdge, selectedService, setEditing, sidebarTab }} />
+        {/* TAB 2: MANAGE GRAPH (ADMIN) */}
+        {sidebarTab === 'manage' && isAdmin && (
+          <div style={{ display: 'grid', gap: 18 }}>
+            <form onSubmit={handleAddService} style={{ display: 'grid', gap: 8 }}>
+              <h3 style={{ fontSize: 14 }}>Add Service</h3>
+              <input
+                style={inputStyle}
+                placeholder="Service name (e.g. Cart API)"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                required
+              />
+              <input
+                style={inputStyle}
+                placeholder="Owner (e.g. Keerthi)"
+                value={newOwner}
+                onChange={(e) => setNewOwner(e.target.value)}
+              />
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select
+                  style={inputStyle}
+                  value={newEnv}
+                  onChange={(e) => setNewEnv(e.target.value)}
+                >
+                  <option value="Prod">Prod</option>
+                  <option value="Staging">Staging</option>
+                  <option value="Dev">Dev</option>
+                </select>
+                <select
+                  style={inputStyle}
+                  value={newTier}
+                  onChange={(e) => setNewTier(e.target.value)}
+                >
+                  <option value="Critical">Critical</option>
+                  <option value="High">High</option>
+                  <option value="Standard">Standard</option>
+                  <option value="Low">Low</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: 'var(--strong)',
+                  color: 'var(--on-strong)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                + Add Service
+              </button>
+            </form>
+
+            <form onSubmit={handleAddDependency} style={{ display: 'grid', gap: 8 }}>
+              <h3 style={{ fontSize: 14 }}>Add Dependency (Cycle-Safe)</h3>
+              <select
+                style={inputStyle}
+                value={depSource}
+                onChange={(e) => setDepSource(e.target.value)}
+                required
+              >
+                <option value="">Source service...</option>
+                {rawServices.map((s) => (
+                  <option key={s._id} value={s._id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                style={inputStyle}
+                value={depTarget}
+                onChange={(e) => setDepTarget(e.target.value)}
+                required
+              >
+                <option value="">Target (downstream) service...</option>
+                {rawServices.map((s) => (
+                  <option key={s._id} value={s._id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                style={inputStyle}
+                value={depType}
+                onChange={(e) => setDepType(e.target.value)}
+              >
+                <option value="sync">sync</option>
+                <option value="async">async</option>
+                <option value="db">db</option>
+              </select>
+              <button
+                type="submit"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: 'var(--strong)',
+                  color: 'var(--on-strong)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                + Connect Services
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 3: CHANGE NOTICES */}
+        {sidebarTab === 'notices' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            {isAdmin && (
+            <form onSubmit={handleCreateNotice} style={{ display: 'grid', gap: 8 }}>
+              <h3 style={{ fontSize: 14 }}>Generate Change Notice</h3>
+              <select
+                style={inputStyle}
+                value={noticeServiceId}
+                onChange={(e) => setNoticeServiceId(e.target.value)}
+                required
+              >
+                <option value="">Select target service...</option>
+                {rawServices.map((s) => (
+                  <option key={s._id} value={s._id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                style={inputStyle}
+                placeholder="Planned change (e.g. Schema v2 migration)"
+                value={noticeTitle}
+                onChange={(e) => setNoticeTitle(e.target.value)}
+                required
+              />
+              <input
+                style={inputStyle}
+                type="datetime-local"
+                aria-label="Planned for"
+                value={noticeWindow}
+                onChange={(e) => setNoticeWindow(e.target.value || nextHour())}
+              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(plusOneHour(noticeWindow))}>+1 hour</button>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(tonight8())}>Tonight 8 PM</button>
+                <button type="button" style={toolBtnStyle} onClick={() => setNoticeWindow(tomorrow9())}>Tomorrow 9 AM</button>
+              </div>
+              <button
+                type="submit"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: 'var(--amber)',
+                  color: 'var(--bg)',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Generate Alert
+              </button>
+            </form>
+            )}
+
+            {notices.length > 0 && (
+              <div style={{ display: 'grid', gap: 10 }}>
+                {notices.map((n) => (
+                  <div
+                    key={n.id}
+                    style={{
+                      background: 'var(--bg)',
+                      border: `1px solid ${n.risk.color}`,
+                      borderRadius: 8,
+                      padding: 10,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        marginBottom: 4,
+                      }}
+                    >
+                      <span style={{ fontWeight: 700, color: n.risk.color }}>
+                        {n.risk.label} RISK
+                      </span>
+                      <span style={{ color: 'var(--muted)', fontSize: 11 }}>{n.createdAt}</span>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{n.title}</div>
+                    <div style={{ color: 'var(--muted)', marginTop: 2 }}>
+                      {n.serviceName} • {n.window}
+                    </div>
+                    <div style={{ marginTop: 6, color: 'var(--text)' }}>
+                      <strong>Owners to notify:</strong>{' '}
+                      {n.ownersToNotify.length ? n.ownersToNotify.join(', ') : 'None'}
+                    </div>
+                    <button
+                      onClick={() => copyAlertText(n)}
+                      style={{
+                        marginTop: 8,
+                        width: '100%',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: 'none',
+                        background: 'var(--line)',
+                        color: 'var(--text)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {copiedId === n.id ? 'Copied!' : 'Copy Alert for Slack / Email'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {editing && selectedService && (
+        <ServiceModal
+          service={selectedService}
+          onClose={() => setEditing(false)}
+          onSave={async (changes) => {
+            try {
+              const res = await axios.patch(`${API_BASE}/services/${selectedService._id}`, changes);
+              setSelectedService(res.data);
+              setEditing(false);
+              showToast('Service updated.');
+              await fetchGraph();
+            } catch (err) {
+              setEditing(false);
+              handleAuthError(err, 'Failed to update service.');
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\dates.js =====
+
+const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
+const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+// en-IN names India's zone "IST"; en-US would print "GMT+5:30".
+const zone = new Intl.DateTimeFormat('en-IN', { timeZoneName: 'short' });
+
+export const formatShort = (value) => {
+  const d = new Date(value);
+  return `${day.format(d)} · ${time.format(d)}`;
+};
+
+export const formatLong = (value) => {
+  const d = new Date(value);
+  const tz = zone.formatToParts(d).find((p) => p.type === 'timeZoneName').value;
+  return `${weekday.format(d)}, ${formatShort(d)} ${tz}`;
+};
+
+// datetime-local needs local "YYYY-MM-DDTHH:mm" (toISOString would give UTC).
+const toInput = (d) =>
+  new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+export const nextHour = () => {
+  const d = new Date();
+  d.setHours(d.getHours() + 1, 0, 0, 0);
+  return toInput(d);
+};
+
+export const plusOneHour = (value) => {
+  const d = new Date(value);
+  d.setHours(d.getHours() + 1);
+  return toInput(d);
+};
+
+export const tonight8 = () => {
+  const d = new Date();
+  if (d.getHours() >= 20) d.setDate(d.getDate() + 1);
+  d.setHours(20, 0, 0, 0);
+  return toInput(d);
+};
+
+export const tomorrow9 = () => {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return toInput(d);
+};
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\DepMapLogo.jsx =====
+
+export default function DepMapLogo({ size = 'sm' }) {
+  const hero = size === 'lg';
+  const px = hero ? 64 : 24;
+  return (
+    <div className={hero ? 'brand brand-lg' : 'brand'}>
+      <svg width={px} height={px} viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth={hero ? 2.5 : 4} strokeLinejoin="round" aria-hidden="true">
+        <path className="branch" d="M26 32h10M36 32L49 13M36 32h14M36 32l13 19" stroke="var(--accent)" />
+        {hero && ['M26 32h10L49 13', 'M26 32h24', 'M26 32h10l13 19'].map((d) => (
+          <path key={d} className="signal" d={d} pathLength="100" />
+        ))}
+        <path d="M15 19l12 7v13l-12 7-12-7V26z" />
+        <path d="M3 26l12 7 12-7-12-7z" fill="currentColor" />
+        <path d="M15 33v13" />
+        {['M49 7l6 6-6 6-6-6z', 'M55 26l6 6-6 6-6-6z', 'M49 45l6 6-6 6-6-6z'].map((d) => (
+          <path key={d} className="sat" d={d} fill="var(--panel)" />
+        ))}
+        {hero && <circle className="ring" cx="15" cy="26" r="4" stroke="var(--accent)" />}
+      </svg>
+      <span>DepMap</span>
+    </div>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\index.css =====
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\InspectorPanel.jsx =====
+
+import { useState } from 'react';
+import { tierColors, toolBtnStyle } from './shared.js';
+
+function CopyImpact({ list }) {
+  const [status, setStatus] = useState('Copy');
+  const owners = [...new Set(list.map((i) => i.owner).filter(Boolean))];
+  const text = `Owners to notify: ${owners.join(', ')}\n${list.map((i) => i.path.join(' → ')).join('\n')}`;
+  const copy = () =>
+    navigator.clipboard
+      .writeText(text)
+      .then(() => setStatus('Copied'), () => setStatus('Failed'))
+      .finally(() => setTimeout(() => setStatus('Copy'), 1500));
+
+  return (
+    <button type="button" className="copy-btn" onClick={copy} title="Copy owners and paths">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        {status === 'Copied' ? (
+          <path d="M4 12l5 5L20 6" />
+        ) : (
+          <path d="M9 9h11v11H9zM15 9V4H4v11h5" />
+        )}
+      </svg>
+      {status}
+    </button>
+  );
+}
+
+function ImpactList({ list }) {
+  return [...list]
+    .sort((x, y) => x.path.length - y.path.length)
+    .map(({ id, path }) => {
+      const hops = path.length - 1;
+      return (
+        <div className="impact-card" key={id}>
+          <span className="hop">{hops} {hops === 1 ? 'hop' : 'hops'}</span>
+          <ol className="crumbs">
+            {path.map((name, i) => (
+              <li key={`${i}-${name}`} className={i === hops ? 'hit' : i > 0 ? 'mid' : undefined}>
+                <span>{name}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
+    });
+}
+
+export default function InspectorPanel({ blastIds, clearSelection, getServiceName, handleDeleteDependency, handleDeleteService, impact, isAdmin, rawServices, selectedEdge, selectedService, setEditing, sidebarTab }) {
+  return (
+    <>
+      {/* TAB 1: INSPECTOR */}
+        {sidebarTab === 'inspect' && (
+          <>
+            <h2 style={{ fontSize: 15, marginBottom: 10 }}>Blast Radius Inspector</h2>
+            {selectedService && isAdmin && (
+              <button style={toolBtnStyle} onClick={() => setEditing(true)}>Edit Service</button>
+            )}
+            {selectedService && impact?.id === selectedService._id && (
+              <section style={{ margin: '10px 0', fontSize: 12 }}>
+                <div className="impact-head">
+                  <strong>Why is this affected?</strong>
+                  {impact.list.length > 0 && <CopyImpact list={impact.list} />}
+                </div>
+                {impact.local && <p>Paths computed in the browser: the API is running an older build.</p>}
+                {impact.list.length === 0 && <p>Nothing depends on this service.</p>}
+                <ImpactList list={impact.list} />
+              </section>
+            )}
+
+            {selectedEdge ? (
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                  Dependency Selected
+                </div>
+                <div
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--line)',
+                    borderRadius: 8,
+                    padding: 12,
+                    fontSize: 12,
+                    marginBottom: 12,
+                  }}
+                >
+                  <div>
+                    <strong>{getServiceName(selectedEdge.source)}</strong> →{' '}
+                    <strong>{getServiceName(selectedEdge.target)}</strong>
+                  </div>
+                  <div style={{ color: 'var(--muted)', marginTop: 4 }}>
+                    Type: {selectedEdge.type || 'sync'}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {isAdmin && (<button
+                    onClick={() => handleDeleteDependency(selectedEdge._id)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: '1px solid var(--red)',
+                      background: isAdmin ? 'var(--panel)' : 'transparent',
+                      color: 'var(--red)',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isAdmin ? 'Delete Dependency' : 'Delete Dependency'}
+                  </button>)}
+                  <button
+                    onClick={clearSelection}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: 'none',
+                      background: 'var(--line)',
+                      color: 'var(--text)',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : !selectedService ? (
+              <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
+                Click any <strong>service node</strong> to inspect its blast radius, or click any{' '}
+                <strong>arrow</strong> to inspect or delete a dependency.
+              </p>
+            ) : (
+              <div>
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: 18, fontWeight: 700 }}>{selectedService.name}</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+                    Owner: <strong style={{ color: 'var(--text)' }}>{selectedService.owner}</strong>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    Env: <strong style={{ color: 'var(--text)' }}>{selectedService.environment}</strong>{' '}
+                    • Tier:{' '}
+                    <strong style={{ color: tierColors[selectedService.tier] || 'var(--text)' }}>
+                      {selectedService.tier}
+                    </strong>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--line)',
+                    borderRadius: 8,
+                    padding: 12,
+                    marginBottom: 14,
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
+                    Impacted Services ({blastIds.size})
+                  </div>
+                  {blastIds.size === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                      No downstream services impacted.
+                    </div>
+                  ) : (
+                    <ul style={{ listStyle: 'none', display: 'grid', gap: 6 }}>
+                      {rawServices
+                        .filter((s) => blastIds.has(s._id))
+                        .map((s) => (
+                          <li
+                            key={s._id}
+                            style={{
+                              fontSize: 13,
+                              background: 'var(--panel)',
+                              border: '1px solid var(--red)',
+                              borderRadius: 6,
+                              padding: '6px 10px',
+                            }}
+                          >
+                            {s.name}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <button
+                    onClick={clearSelection}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: 'none',
+                      background: 'var(--strong)',
+                      color: 'var(--on-strong)',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Clear Selection
+                  </button>
+                  {isAdmin && (<button
+                    onClick={() => handleDeleteService(selectedService._id)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 6,
+                      border: '1px solid var(--red)',
+                      background: 'transparent',
+                      color: 'var(--red)',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isAdmin ? 'Delete Service' : 'Delete Service'}
+                  </button>)}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+    </>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\LoginPage.jsx =====
+
+import { useState } from 'react';
+import axios from 'axios';
+import DepMapLogo from './DepMapLogo.jsx';
+import ThemeToggle from './ThemeToggle.jsx';
+import App from './App.jsx';
+
+const API = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+axios.interceptors.request.use((config) => {
+  const token = localStorage.getItem('depmap_token');
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+axios.interceptors.response.use(undefined, (err) => {
+  if (err.response?.status === 401 && !err.config.url.includes('/auth/')) {
+    localStorage.clear();
+    window.location.reload();
+  }
+  return Promise.reject(err);
+});
+
+export default function Gate() {
+  const [signedIn, setSignedIn] = useState(() => Boolean(localStorage.getItem('depmap_token')) && localStorage.getItem('depmap_role') === 'admin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function signIn() {
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await axios.post(`${API}/auth/login`, { email, password });
+      localStorage.setItem('depmap_token', data.token);
+      localStorage.setItem('depmap_role', data.user.role);
+      setSignedIn(true);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Could not reach the server.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (signedIn) return <App />;
+
+  return (
+    <main className="login">
+      <div className="login-theme"><ThemeToggle /></div>
+      <form className="login-card" onSubmit={(e) => { e.preventDefault(); signIn(); }}>
+        <DepMapLogo size="lg" />
+        <p>Trace service dependencies and blast radius</p>
+        <label>
+          Email
+          <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label>
+          Password
+          <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {error && <div role="alert">{error}</div>}
+        <button className="primary" disabled={busy}>{busy ? 'Signing in...' : 'Sign In'}</button>
+      </form>
+    </main>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\main.jsx =====
+
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import './index.css'
+import Gate from './LoginPage.jsx'
+import './theme.css'
+
+document.documentElement.dataset.theme = localStorage.getItem('depmap_theme') || 'dark'
+
+createRoot(document.getElementById('root')).render(
+  <StrictMode>
+    <Gate />
+  </StrictMode>,
+)
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\ServiceModal.jsx =====
+
+import { useState } from 'react';
+import { inputStyle, toolBtnStyle } from './shared.js';
+
+export default function ServiceModal({ service, onSave, onClose }) {
+  const [form, setForm] = useState({
+    name: service.name,
+    owner: service.owner,
+    environment: service.environment,
+    tier: service.tier,
+  });
+  const [saving, setSaving] = useState(false);
+  const bind = (key) => ({
+    style: inputStyle,
+    'aria-label': key,
+    value: form[key],
+    onChange: (e) => setForm({ ...form, [key]: e.target.value }),
+  });
+
+  async function submit(e) {
+    e.preventDefault();
+    setSaving(true);
+    await onSave(form);
+    setSaving(false);
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: '#000a', display: 'grid', placeItems: 'center', zIndex: 50 }}>
+      <form onSubmit={submit} style={{ display: 'grid', gap: 8, width: 300, padding: 16, background: 'var(--panel)', border: '1px solid var(--line)', color: 'var(--text)' }}>
+        <strong>Edit Service</strong>
+        <input {...bind('name')} required />
+        <input {...bind('owner')} required />
+        <select {...bind('environment')}>
+          {['Prod', 'Staging', 'Dev'].map((v) => <option key={v}>{v}</option>)}
+        </select>
+        <select {...bind('tier')}>
+          {['Critical', 'High', 'Standard'].map((v) => <option key={v}>{v}</option>)}
+        </select>
+        <button style={toolBtnStyle} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button>
+        <button type="button" style={toolBtnStyle} onClick={onClose}>Cancel</button>
+      </form>
+    </div>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\shared.js =====
+
+export const tierColors = {
+  Critical: 'var(--red)',
+  High: 'var(--amber)',
+  Standard: 'var(--muted)',
+  Low: 'var(--muted)',
+};
+
+export const inputStyle = {
+  width: '100%',
+  padding: '7px 9px',
+  borderRadius: 6,
+  border: '1px solid var(--line)',
+  background: 'var(--bg)',
+  color: 'var(--text)',
+  fontSize: 12,
+};
+
+export const toolBtnStyle = {
+  padding: '7px 10px',
+  borderRadius: 6,
+  border: '1px solid var(--line)',
+  background: 'var(--panel)',
+  color: 'var(--text)',
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+export function getRiskLevel(count) {
+  if (count >= 4) return { label: 'CRITICAL', color: 'var(--red)', bg: 'var(--panel)' };
+  if (count >= 2) return { label: 'HIGH', color: 'var(--amber)', bg: 'var(--panel)' };
+  if (count === 1) return { label: 'MODERATE', color: 'var(--muted)', bg: 'var(--panel)' };
+  return { label: 'LOW', color: 'var(--muted)', bg: 'var(--panel)' };
+}
+
+
+// Used only when the API response has no impactedServices (an outdated backend).
+export function localImpact(startId, services, deps) {
+  const byId = new Map(services.map((s) => [s._id, s]));
+  const idOf = (ref) => String(ref?._id ?? ref);
+  const queue = [{ id: startId, path: [byId.get(startId)?.name] }];
+  const seen = new Set([startId]);
+  const impacted = [];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const dep of deps) {
+      const next = idOf(dep.target);
+      if (idOf(dep.source) !== queue[i].id || seen.has(next) || !byId.has(next)) continue;
+      seen.add(next);
+      const { name, owner, tier } = byId.get(next);
+      const path = [...queue[i].path, name];
+      queue.push({ id: next, path });
+      impacted.push({ id: next, name, owner, tier, path });
+    }
+  }
+  return impacted;
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\theme.css =====
+
+:root, :root[data-theme='dark'] { --strong:#e6e9ef; --on-strong:#0d1017; color-scheme: dark; --accent:#e0a33a; --grid:#242936; --hover:#1b2030; --bg:#0d1017; --panel:#131720; --line:#242936; --text:#e6e9ef; --muted:#8b93a3; --red:#ef6461; --amber:#d99a2b; }
+:root[data-theme='light'] { color-scheme: light; --accent:#a85d00; --grid:#94a3b8; --hover:#dde1e8; --bg:#e8ebf0; --panel:#ffffff; --line:#c5cbd6; --text:#0f172a; --muted:#475569; --red:#c0362c; --amber:#9a6400; --strong:#111827; --on-strong:#ffffff; }
+html, body, #root { background: var(--bg); color: var(--text); font-family: Inter, system-ui, sans-serif; }
+button, input, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+.mono, .react-flow__node, .react-flow__edge-text { font-family: 'JetBrains Mono', monospace; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: .01em; }
+.legend { position: absolute; bottom: 14px; left: 60px; z-index: 10; display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.legend button[aria-pressed='false'] { opacity: .4; }
+.icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; }
+.login { min-height: 100vh; width: 100%; display: grid; place-items: center; padding: 16px; box-sizing: border-box; text-align: left; }
+.login-theme { position: fixed; top: 16px; right: 16px; }
+.login-card { width: min(360px, 100%); box-sizing: border-box; display: grid; gap: 16px; padding: 32px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.login-card p { margin: 0; color: var(--muted); font-size: 14px; }
+.login-card label { display: grid; gap: 6px; font-size: 13px; }
+.login-card input { height: 38px; background: var(--bg); box-sizing: border-box; width: 100%; }
+.login-card .primary { height: 38px; background: var(--text); color: var(--panel); border-color: var(--text); font-weight: 600; }
+.login-card [role='alert'] { color: var(--red); font-size: 13px; }
+.brand-lg { flex-direction: column; gap: 10px; font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
+.login-card p { text-align: center; }
+button:hover:not(:disabled):not(.primary) { background: var(--hover); }
+input::placeholder { color: var(--muted); opacity: 1; }
+.react-flow { background: var(--bg); }
+.react-flow__node { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+.react-flow__controls-button { background: var(--panel); border-color: var(--line); fill: var(--text); color: var(--text); }
+.react-flow__minimap { border: 1px solid var(--line); }
+.react-flow__edge-textbg { fill: var(--panel); }
+.react-flow__edge-text { fill: var(--text); }
+
+:root[data-theme='light'] .topbar { --panel:#111827; --bg:#1f2937; --hover:#374151; --line:#374151; --text:#ffffff; --muted:#cbd5e1; color: var(--text); color-scheme: dark; }
+.primary, .legend button[aria-pressed='true'] { background: var(--strong); color: var(--on-strong); border-color: var(--strong); }
+.legend button[aria-pressed='true']:hover:not(:disabled) { background: var(--strong); }
+.react-flow__node { border-left-width: 4px !important; }
+.react-flow__node.selected { border-top-color: var(--strong) !important; border-right-color: var(--strong) !important; border-bottom-color: var(--strong) !important; outline: 1px solid var(--strong); }
+
+.impact-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.copy-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 11px; }
+.impact-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.hop { align-self: flex-end; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; font: 11px 'JetBrains Mono', monospace; text-align: left; }
+.crumbs li + li::before { content: '→'; margin-right: 4px; color: var(--muted); }
+.crumbs span { display: inline-block; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; }
+.crumbs .mid span { color: var(--muted); }
+.crumbs .hit span { color: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+.brand-lg .signal { stroke: var(--text); stroke-width: 2.5; stroke-dasharray: 8 92; animation: signal 2.4s linear infinite; }
+.brand-lg .ring { transform-box: fill-box; transform-origin: center; animation: ring 2.4s ease-out infinite; }
+.brand-lg .sat { transform-box: fill-box; transform-origin: center; transition: transform .2s, stroke .2s; }
+.brand-lg:hover .sat { transform: scale(1.15); stroke: var(--accent); }
+.brand-lg:hover .branch { stroke-width: 4; }
+@keyframes signal { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes ring { from { transform: scale(.6); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .brand-lg .signal, .brand-lg .ring { display: none; }
+  .brand-lg .sat { transition: none; }
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\ThemeToggle.jsx =====
+
+import { useEffect, useState } from 'react';
+
+export default function ThemeToggle() {
+  const [theme, setTheme] = useState(() => localStorage.getItem('depmap_theme') || 'dark');
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('depmap_theme', theme);
+  }, [theme]);
+
+  const next = theme === 'dark' ? 'light' : 'dark';
+  return (
+    <button type="button" className="icon-btn" aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`} onClick={() => setTheme(next)}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+        {next === 'light' ? (
+          <>
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5" />
+          </>
+        ) : (
+          <path d="M20 15A8.5 8.5 0 019 4a8.5 8.5 0 1011 11z" />
+        )}
+      </svg>
+    </button>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\src\Toolbar.jsx =====
+
+import ThemeToggle from './ThemeToggle.jsx';
+import { inputStyle, toolBtnStyle } from './shared.js';
+
+export default function Toolbar({ handleAutoLayout, handleExportJSON, handleLogout, handleUndoLayout, hasFilter, isAdmin, ownerFilter, prevPositions, rawServices, resetFilters, searchQuery, setOwnerFilter, setSearchQuery, setTierFilter, tierFilter, uniqueOwners }) {
+  return (
+    <>
+      {/* Top-Right Search, Filters, Auth Badge & Toolbar */}
+        <div
+          className="topbar"
+          style={{
+            position: 'absolute',
+            top: 14,
+            right: 14,
+            zIndex: 10,
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: 6,
+            background: 'var(--panel)',
+            border: '1px solid var(--line)',
+            borderRadius: 10,
+            padding: '8px 10px',
+            maxWidth: 740,
+          }}
+        >
+          <input
+            list="depmap-search-suggestions"
+            style={{ ...inputStyle, width: 145 }}
+            placeholder="Search service..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <datalist id="depmap-search-suggestions">
+            {rawServices.map((s) => (
+              <option key={s._id} value={s.name} />
+            ))}
+          </datalist>
+
+          <select
+            style={{ ...inputStyle, width: 105 }}
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value)}
+          >
+            <option value="All">All Owners</option>
+            {uniqueOwners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+
+          <select
+            style={{ ...inputStyle, width: 95 }}
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value)}
+          >
+            <option value="All">All Tiers</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Standard">Standard</option>
+            <option value="Low">Low</option>
+          </select>
+
+          {hasFilter && (
+            <button
+              onClick={resetFilters}
+              style={{ ...toolBtnStyle, borderColor: 'var(--red)', color: 'var(--red)' }}
+            >
+              Reset
+            </button>
+          )}
+
+          {isAdmin && (<button onClick={handleAutoLayout} style={toolBtnStyle} title="Organize left to right">
+            Auto-Layout
+          </button>)}
+
+          {isAdmin && prevPositions && (<button
+              onClick={handleUndoLayout}
+              style={{ ...toolBtnStyle, borderColor: 'var(--amber)', color: 'var(--amber)' }}
+              title="Restore positions from before Auto-Layout"
+            >
+              Undo Layout
+            </button>
+          )}
+
+          <button onClick={handleExportJSON} style={toolBtnStyle} title="Download topology JSON">
+            Export JSON
+          </button>
+
+          <ThemeToggle />
+          <button onClick={handleLogout} style={toolBtnStyle}>Sign out</button>
+        </div>
+    </>
+  );
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\package.json =====
+
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "oxlint",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "axios": "^1.23.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "reactflow": "^11.11.4"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.98.0",
+    "vite": "^8.4.5"
+  }
+}
+
+
+===== FILE: D:\keerthi_data\Documents\depmap\frontend\vite.config.js =====
+
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
+
+// https://vite.dev/config/
+export default defineConfig({
+  plugins: [react()],
+})
+

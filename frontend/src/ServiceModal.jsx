@@ -1,3 +1,5 @@
+import Select from './Select.jsx';
+
 import { useState } from 'react';
 import { inputStyle, toolBtnStyle } from './shared.js';
 
@@ -29,15 +31,13 @@ export default function ServiceModal({ service, onSave, onClose }) {
         <strong>Edit Service</strong>
         <input {...bind('name')} required />
         <input {...bind('owner')} required />
-        <select {...bind('environment')}>
-          {['Prod', 'Staging', 'Dev'].map((v) => <option key={v}>{v}</option>)}
-        </select>
-        <select {...bind('tier')}>
-          {['Critical', 'High', 'Standard'].map((v) => <option key={v}>{v}</option>)}
-        </select>
+        <Select label="environment" value={form.environment} onChange={(v) => setForm({ ...form, environment: v })} options={['Prod', 'Staging', 'Dev']} />
+        <Select label="tier" value={form.tier} onChange={(v) => setForm({ ...form, tier: v })} options={['Critical', 'High', 'Standard']} />
         <button style={toolBtnStyle} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button>
         <button type="button" style={toolBtnStyle} onClick={onClose}>Cancel</button>
       </form>
     </div>
   );
 }
+
+
