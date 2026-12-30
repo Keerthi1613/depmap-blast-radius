@@ -5,7 +5,6 @@
 DepMap is a MERN application that maps how services depend on each other. Click a service to see every service a change would reach, the path it takes and who owns it.
 
 **Live demo:** [depmap-app.onrender.com](https://depmap-app.onrender.com)
-The backend runs on Render’s free tier, so the first request may take about a minute.
 
 ![Dependency graph with blast radius highlighted](docs/dashboard.png)
 
