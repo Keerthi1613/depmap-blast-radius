@@ -8,6 +8,12 @@ DepMap is a MERN application that maps how services depend on each other. Click 
 
 ![Dependency graph with blast radius highlighted](docs/dashboard.png)
 
+## Why this project / Problem it solves
+
+In distributed systems, dependency knowledge often lives in people’s heads or scattered docs. Before changing an API, schema, or database, engineers struggle to answer three questions quickly: what depends on it, how far the failure travels, and who needs to be notified.
+
+DepMap solves this by giving teams a single source of truth to map service relationships, block circular dependencies before they enter the graph, compute shortest blast-radius paths with BFS, and record change notices tied to service owners.
+
 ## Features
 
 - Interactive dependency graph with `sync`, `async` and `db` edge filters and a focus mode
