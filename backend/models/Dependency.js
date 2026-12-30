@@ -12,17 +12,17 @@ const dependencySchema = new mongoose.Schema(
       ref: 'Service',
       required: true,
     },
+    type: { type: String, enum: ['sync', 'async', 'db'], default: 'sync' },
   },
   { timestamps: true }
 );
 
 dependencySchema.index({ source: 1, target: 1 }, { unique: true });
 
-dependencySchema.pre('validate', function (next) {
+dependencySchema.pre('validate', function () {
   if (this.source && this.target && this.source.toString() === this.target.toString()) {
-    return next(new Error('A service cannot depend on itself.'));
+    throw (new Error('A service cannot depend on itself.'));
   }
-  next();
 });
 
 module.exports = mongoose.model('Dependency', dependencySchema);

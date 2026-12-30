@@ -32,12 +32,12 @@ function calculateBlastRadius(startServiceId, services = [], dependencies = []) 
   }
 
   const visited = new Set([startId]);
-  const queue = [{ id: startId, depth: 0 }];
+  const queue = [{ id: startId, depth: 0, path: [serviceMap.get(startId)?.name || startId] }];
   const impacted = [];
   const ownerSet = new Set();
 
   while (queue.length > 0) {
-    const { id, depth } = queue.shift();
+    const { id, depth, path } = queue.shift();
     const neighbors = adj.get(id) || [];
 
     for (const nextId of neighbors) {
@@ -46,19 +46,23 @@ function calculateBlastRadius(startServiceId, services = [], dependencies = []) 
 
       const nextDepth = depth + 1;
       const svc = serviceMap.get(nextId);
+      const nextPath = [...path, svc?.name || nextId];
 
       if (svc) {
         impacted.push({
+          id: svc._id.toString(),
           serviceId: svc._id.toString(),
           name: svc.name,
           owner: svc.owner,
+          tier: svc.tier,
           depth: nextDepth,
+          path: nextPath,
           impactLevel: nextDepth === 1 ? 'direct' : 'indirect',
         });
         if (svc.owner) ownerSet.add(svc.owner);
       }
 
-      queue.push({ id: nextId, depth: nextDepth });
+      queue.push({ id: nextId, depth: nextDepth, path: nextPath });
     }
   }
 

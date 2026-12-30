@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const router = express.Router();
 const requireAuth = require('../middleware/auth');
+const { requireRole } = requireAuth;
 const Dependency = require('../models/Dependency');
 const Service = require('../models/Service');
 
@@ -36,7 +37,7 @@ function createsCycle(edges, sourceId, targetId) {
 }
 
 // Public: List all dependencies (Viewer)
-router.get('/', async (req, res, next) => {
+router.get('/', requireAuth, async (req, res, next) => {
   try {
     const deps = await Dependency.find().populate('source target');
     res.json(deps);
@@ -46,7 +47,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // Protected: Create a dependency edge (Admin only)
-router.post('/', requireAuth, async (req, res, next) => {
+router.post('/', requireAuth, requireRole('admin'), async (req, res, next) => {
   try {
     const { source, target, type } = req.body;
 
@@ -97,7 +98,7 @@ router.post('/', requireAuth, async (req, res, next) => {
 });
 
 // Protected: Delete a dependency edge (Admin only)
-router.delete('/:id', requireAuth, async (req, res, next) => {
+router.delete('/:id', requireAuth, requireRole('admin'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ message: 'Invalid dependency ID' });

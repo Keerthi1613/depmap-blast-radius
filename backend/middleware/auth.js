@@ -5,7 +5,7 @@ function requireAuth(req, res, next) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
 
   if (!token) {
-    return res.status(401).json({ message: 'Admin login required to modify the graph.' });
+    return res.status(401).json({ message: 'Sign in required.' });
   }
 
   try {
@@ -17,4 +17,9 @@ function requireAuth(req, res, next) {
   }
 }
 
+const requireRole = (...roles) => (req, res, next) =>
+  roles.includes(req.user?.role) ? next() : res.status(403).json({ message: 'Your role cannot do this.' });
+
 module.exports = requireAuth;
+module.exports.requireAuth = requireAuth;
+module.exports.requireRole = requireRole;

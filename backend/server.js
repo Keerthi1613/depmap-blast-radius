@@ -30,7 +30,7 @@ const loginLimiter = rateLimit({
 
 // Health check
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
+  res.json({ status: 'ok', build: 'impact-paths-v2' });
 });
 
 // Routes
@@ -38,6 +38,7 @@ app.use('/api/auth/login', loginLimiter);
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/services', require('./routes/serviceRoutes'));
 app.use('/api/dependencies', require('./routes/dependencyRoutes'));
+app.use('/api/notices', require('./routes/noticeRoutes'));
 
 // Centralized JSON error handler (must stay after routes)
 app.use(errorHandler);

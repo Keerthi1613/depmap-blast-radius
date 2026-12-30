@@ -108,6 +108,9 @@ exports.getImpact = async (req, res, next) => {
     res.json({
       sourceServiceName: target.name,
       ...result,
+      affectedServices: services.filter((s) =>
+        result.impactedServices.some((i) => i.serviceId === String(s._id))
+      ),
     });
   } catch (err) {
     next(err);
